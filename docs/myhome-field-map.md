@@ -36,6 +36,12 @@ To verify the IDs, open **MyHome Panel → Custom Fields** and use the Edit acti
 
 The example's Property Size value of `123` aligns with the DPG land size of `123 Ha`. The plugin does not write `myhome_340` yet: confirm the configured unit on the Property Size field first, because DPG land sizes can be expressed in hectares or square metres. Original values and units remain retained in DPG source metadata.
 
+## Price and gallery safeguards
+
+The asking price is extracted before the DPG page's `Monthly Bond Repayment` section so the repayment estimate cannot be mistaken for the advertised price. The parser also prevents digits from the listing heading (such as `123Ha`) from being appended to the amount. A price such as `R28,500,000` is saved to `myhome_130_myhome_13` as `28500000.00`, matching the existing listing's decimal storage. POA and missing-price updates clear the native numeric field.
+
+The complete DPG photo set is embedded in the page's JavaScript `galleryImages` array, not just visible `<img>` tags. The importer now reads that array, deduplicates responsive width/height variants by source asset, prefers the largest available rendition, and excludes agent photos, maps, logos, brochures and theme assets. It creates WordPress attachment records and writes their IDs to `myhome_145`. The live DPG page serves AVIF photos; the diagnostic reports whether the target WordPress server can process AVIF and generate thumbnails. Even without AVIF image-editor support, the plugin retains the original file as an image attachment and reports a warning.
+
 ## Source data and galleries
 
 The importer retains the original DPG fields under:
