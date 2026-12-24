@@ -1,0 +1,390 @@
+<?php
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * DPG catalogue crawler. Reads the public agent catalogue and individual listing
+ * pages; imports through the same guarded importer route used by JSON imports.
+ */
+final class DPG_MyHome_Catalogue {
+    const AGENT_URL = 'https://www.dpgprop.co.za/results/agent/18431/';
+    const MAX_PAGES = 30;
+
+    public function __construct() {
+        add_action('rest_api_init', array($this, 'register_routes'));
+    }
+
+    public function register_routes() {
+        register_rest_route('dpg-myhome/v1', '/catalogue-sync', array(
+            'methods' => WP_REST_Server::CREATABLE,
+            'callback' => array($this, 'sync'),
+            'permission_callback' => function () {
+                return current_user_can('manage_options');
+            },
+            'args' => array(
+                'dry_run' => array('type' => 'boolean', 'default' => false),
+                'max_listings' => array('type' => 'integer', 'default' => 0),
+            ),
+        ));
+    }
+
+    public function sync(WP_REST_Request $request) {
+        $dry_run = (bool) $request->get_param('dry_run');
+        $max_listings = max(0, (int) $request->get_param('max_listings'));
+        $urls = $this->catalogue_urls();
+        if ($max_listings > 0) {
+            $urls = array_slice($urls, 0, $max_listings);
+        }
+        if (!$urls) {
+            return new WP_Error('dpg_catalogue_empty', 'No property listing URLs were found on the DPG agent catalogue.', array('status' => 502));
+        }
+
+        $listings = array();
+        $errors = array();
+        foreach ($urls as $url) {
+            $page = $this->get_html($url);
+            if (is_wp_error($page)) {
+                $errors[] = array('url' => $url, 'error' => $page->get_error_message());
+                continue;
+            }
+            $data = $this->parse_listing($url, $page);
+            if (is_wp_error($data)) {
+                $errors[] = array('url' => $url, 'error' => $data->get_error_message());
+                continue;
+            }
+            $listings[] = $data;
+        }
+
+        if ($dry_run) {
+            return rest_ensure_response(array(
+                'success' => true,
+                'dry_run' => true,
+                'catalogue_urls_found' => count($urls),
+                'listings_parsed' => count($listings),
+                'errors' => $errors,
+                'preview' => array_slice($listings, 0, 5),
+            ));
+        }
+
+        $import_request = new WP_REST_Request('POST', '/dpg-myhome/v1/import');
+        $import_request->set_header('content-type', 'application/json');
+        $import_request->set_body(wp_json_encode(array('listings' => $listings)));
+        $import_response = rest_do_request($import_request);
+        $import_data = $import_response->get_data();
+
+        return rest_ensure_response(array(
+            'success' => !$import_response->is_error(),
+            'catalogue_urls_found' => count($urls),
+            'listings_parsed' => count($listings),
+            'parse_errors' => $errors,
+            'import' => $import_data,
+        ));
+    }
+
+    private function catalogue_urls() {
+        $found = array();
+        for ($page_number = 1; $page_number <= self::MAX_PAGES; $page_number++) {
+            $url = self::AGENT_URL;
+            if ($page_number > 1) {
+                $url = add_query_arg('page', $page_number, self::AGENT_URL);
+            }
+            $html = $this->get_html($url);
+            if (is_wp_error($html)) {
+                if (1 === $page_number) {
+                    return array();
+                }
+                break;
+            }
+            $page_urls = $this->extract_listing_links($html);
+            $new_count = 0;
+            foreach ($page_urls as $listing_url) {
+                if (!isset($found[$listing_url])) {
+                    $found[$listing_url] = true;
+                    $new_count++;
+                }
+            }
+            if (0 === $new_count || !$page_urls) {
+                break;
+            }
+        }
+        return array_keys($found);
+    }
+
+    private function extract_listing_links($html) {
+        $dom = $this->load_dom($html);
+        if (!$dom) {
+            return array();
+        }
+        $xpath = new DOMXPath($dom);
+        $nodes = $xpath->query('//a[@href]');
+        $urls = array();
+        foreach ($nodes as $node) {
+            $href = trim($node->getAttribute('href'));
+            if (preg_match('~^https?://(?:www\\.)?dpgprop\\.co\\.za/results/.+/[0-9]+/?$~i', $href)) {
+                $urls[] = strtok($href, '?');
+            } elseif (preg_match('~^/results/.+/[0-9]+/?$~', $href)) {
+                $urls[] = 'https://www.dpgprop.co.za' . $href;
+            }
+        }
+        return array_values(array_unique($urls));
+    }
+
+    private function parse_listing($url, $html) {
+        $dom = $this->load_dom($html);
+        if (!$dom) {
+            return new WP_Error('dpg_html_invalid', 'Could not parse the listing HTML.');
+        }
+        $xpath = new DOMXPath($dom);
+        $text = $this->normalise_text($dom->textContent);
+        $reference = '';
+        if (preg_match('~/([0-9]+)/?$~', $url, $match)) {
+            $reference = $match[1];
+        }
+        $title = $this->meta_content($xpath, 'og:title');
+        if (!$title) {
+            $h1 = $xpath->query('//h1')->item(0);
+            $title = $h1 ? $this->normalise_text($h1->textContent) : '';
+        }
+        $title = preg_replace('/\\s*\\|\\s*Dormehl Phalane Property Group\\s*$/i', '', $title);
+        if (!$title) {
+            return new WP_Error('dpg_title_missing', 'Listing page did not expose a title.');
+        }
+
+        $price = '';
+        if (preg_match('/(?:R\\s*[0-9][0-9,]*(?:\\.[0-9]{2})?(?:\\s*pm)?|\\bPOA\\b)/i', $text, $price_match)) {
+            $price = preg_replace('/\\s+/', ' ', trim($price_match[0]));
+        }
+        $bedrooms = $this->labelled_number($text, 'Bedrooms?');
+        $bathrooms = $this->labelled_number($text, 'Bathrooms?');
+        $garages = $this->labelled_number($text, 'Garages?|Parking');
+        $land_size = $this->labelled_value($text, 'Land size');
+        $floor_size = $this->labelled_value($text, 'Floor size');
+        $web_ref = '';
+        if (preg_match('/Web Ref\\.?\\s*([A-Z0-9-]+)/i', $text, $m)) {
+            $web_ref = $m[1];
+        }
+
+        $description = $this->extract_description($text);
+        $features = $this->extract_features($text);
+        $location = $this->extract_location($text, $url);
+        $images = $this->extract_images($xpath);
+
+        $offer_type = (false !== stripos($url, '/to-let/')) ? 'To Let' : 'For Sale';
+        if (false !== stripos($text, 'To Let')) {
+            $offer_type = 'To Let';
+        }
+        $property_type = $this->property_type($title, $url);
+
+        $fields = array(
+            'bedrooms' => $bedrooms,
+            'bathrooms' => $bathrooms,
+            'garages' => $garages,
+            'floor_size' => $floor_size,
+            'erf_size' => $land_size,
+            'property_type' => $property_type,
+            'offer_type' => $offer_type,
+            'price' => $price,
+            'location' => $location,
+            'web_reference' => $web_ref,
+        );
+
+        return array(
+            'reference' => $reference,
+            'web_reference' => $web_ref,
+            'url' => $url,
+            'title' => $title,
+            'description' => $description,
+            'price' => $price,
+            'bedrooms' => $bedrooms,
+            'bathrooms' => $bathrooms,
+            'garages' => $garages,
+            'floor_size' => $floor_size,
+            'land_size' => $land_size,
+            'property_type' => $property_type,
+            'offer_type' => $offer_type,
+            'city' => $location,
+            'suburb' => $location,
+            'features' => $features,
+            'images' => $images,
+            'fields' => $fields,
+        );
+    }
+
+    private function extract_description($text) {
+        $start = stripos($text, 'Monthly Bond Repayment');
+        if (false !== $start) {
+            $after = substr($text, $start);
+            if (preg_match('/Monthly Bond Repayment\\s+R[0-9,.]+/i', $after, $m, PREG_OFFSET_CAPTURE)) {
+                $description = substr($after, $m[0][1] + strlen($m[0][0]));
+                $end = stripos($description, 'Features');
+                if (false !== $end) {
+                    $description = substr($description, 0, $end);
+                }
+                $description = trim($description);
+                if (strlen($description) > 40) {
+                    return $description;
+                }
+            }
+        }
+        return '';
+    }
+
+    private function extract_features($text) {
+        $start = stripos($text, 'Features');
+        if (false === $start) {
+            return array();
+        }
+        $section = substr($text, $start + 8);
+        foreach (array('Location', 'Finance', 'Disclaimer', 'Date Listed') as $end_label) {
+            $end = stripos($section, $end_label);
+            if (false !== $end) {
+                $section = substr($section, 0, $end);
+            }
+        }
+        $parts = preg_split('/\\s{2,}|\\s*[•|]\\s*/u', trim($section));
+        $items = array();
+        foreach ($parts as $part) {
+            $part = trim($part, " \t\n\r\0\x0B:-");
+            if (strlen($part) > 1 && strlen($part) < 180 && !preg_match('/^(Interior|Exterior|Sizes|Listing Info|Zoning)$/i', $part)) {
+                $items[] = $part;
+            }
+        }
+        return array_values(array_unique($items));
+    }
+
+    private function extract_location($text, $url) {
+        if (preg_match('/(?:^|\\s)([A-Z][A-Za-z .-]+,\\s*[A-Z][A-Za-z .-]+)\\s+(?:Street map|Street view)/', $text, $m)) {
+            return trim($m[1]);
+        }
+        if (preg_match('~/results/[^/]+/[^/]+/([^/]+)/([^/]+)/[^/]+/[0-9]+/?$~', $url, $m)) {
+            return ucwords(str_replace('-', ' ', $m[2]));
+        }
+        return '';
+    }
+
+    private function extract_images(DOMXPath $xpath) {
+        $urls = array();
+        $nodes = $xpath->query('//img | //source | //a[@href]');
+        foreach ($nodes as $node) {
+            $candidates = array();
+            foreach (array('src', 'data-src', 'data-lazy-src', 'data-original', 'href', 'srcset', 'data-srcset') as $attr) {
+                $value = trim($node->getAttribute($attr));
+                if (!$value) {
+                    continue;
+                }
+                if (false !== strpos($attr, 'srcset')) {
+                    foreach (explode(',', $value) as $candidate) {
+                        $candidates[] = trim(preg_replace('/\\s+[0-9.]+[wx]$/', '', trim($candidate)));
+                    }
+                } else {
+                    $candidates[] = $value;
+                }
+            }
+            $alt = strtolower($node->getAttribute('alt'));
+            foreach ($candidates as $candidate) {
+                $candidate = html_entity_decode($candidate, ENT_QUOTES, 'UTF-8');
+                if (0 === strpos($candidate, '//')) {
+                    $candidate = 'https:' . $candidate;
+                } elseif (0 === strpos($candidate, '/')) {
+                    $candidate = 'https://www.dpgprop.co.za' . $candidate;
+                }
+                if (!preg_match('~^https://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/~i', $candidate)) {
+                    continue;
+                }
+                if (preg_match('~/(?:agents?|maps?|logos?|offices?)/~i', $candidate) || preg_match('/agent|map|logo/i', $alt)) {
+                    continue;
+                }
+                if (preg_match('/\\.(?:jpg|jpeg|png|webp|avif)(?:\\?|$)/i', $candidate)) {
+                    $urls[] = esc_url_raw($candidate);
+                }
+            }
+        }
+        return array_values(array_unique(array_filter($urls)));
+    }
+
+    private function property_type($title, $url) {
+        $types = array(
+            'vacant land' => 'Vacant Land',
+            'farm' => 'Farm',
+            'smallholding' => 'Smallholding',
+            'house' => 'House',
+            'freestanding' => 'Freestanding',
+            'apartment block' => 'Apartment Block',
+            'apartment' => 'Apartment',
+            'townhouse' => 'Townhouse',
+            'retail' => 'Retail',
+            'office' => 'Office',
+            'warehouse' => 'Warehouse',
+            'workshop' => 'Workshop',
+            'industrial yard' => 'Industrial Yard',
+            'bed and breakfast' => 'Bed & Breakfast',
+            'lodge' => 'Lodge',
+            'place of worship' => 'Place of Worship',
+        );
+        $haystack = strtolower($title . ' ' . $url);
+        foreach ($types as $needle => $label) {
+            if (false !== strpos($haystack, $needle)) {
+                return $label;
+            }
+        }
+        return '';
+    }
+
+    private function labelled_number($text, $label) {
+        if (preg_match('/([0-9]+(?:\\.[0-9]+)?)\\s+' . $label . '/i', $text, $m)) {
+            return $m[1];
+        }
+        return '';
+    }
+
+    private function labelled_value($text, $label) {
+        if (preg_match('/' . preg_quote($label, '/') . '\\s*([0-9,.]+\\s*(?:Ha|m²|m2|hectares?))/i', $text, $m)) {
+            return trim($m[1]);
+        }
+        return '';
+    }
+
+    private function meta_content(DOMXPath $xpath, $property) {
+        $node = $xpath->query('//meta[@property="' . $property . '"] | //meta[@name="' . $property . '"]')->item(0);
+        return $node ? $this->normalise_text($node->getAttribute('content')) : '';
+    }
+
+    private function normalise_text($text) {
+        $text = html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = preg_replace('/[\\x{00a0}\\s]+/u', ' ', $text);
+        return trim($text);
+    }
+
+    private function load_dom($html) {
+        if (!class_exists('DOMDocument')) {
+            return false;
+        }
+        $dom = new DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        return $loaded ? $dom : false;
+    }
+
+    private function get_html($url) {
+        $response = wp_safe_remote_get($url, array(
+            'timeout' => 30,
+            'redirection' => 5,
+            'headers' => array(
+                'User-Agent' => 'Mozilla/5.0 (compatible; DPGMyHomeImporter/0.2; +https://northernrealityestate.co.za)',
+                'Accept' => 'text/html,application/xhtml+xml',
+            ),
+        ));
+        if (is_wp_error($response)) {
+            return $response;
+        }
+        if (200 !== (int) wp_remote_retrieve_response_code($response)) {
+            return new WP_Error('dpg_http_error', 'HTTP ' . wp_remote_retrieve_response_code($response) . ' while fetching ' . $url);
+        }
+        return wp_remote_retrieve_body($response);
+    }
+}
+
+new DPG_MyHome_Catalogue();
