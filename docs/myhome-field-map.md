@@ -1,6 +1,6 @@
 # MyHome field mapping
 
-## Confirmed on northernrealityestate.co.za
+## Mappings identified on northernrealityestate.co.za
 
 The live read-only diagnostic and supplied Add New Listing screenshots confirm these MyHome structures:
 
@@ -14,7 +14,7 @@ The live read-only diagnostic and supplied Add New Listing screenshots confirm t
 | Features | `myhome_4661` | Registered taxonomy label |
 | Price | `myhome_130_myhome_13` | Existing listing stores `28500000.00`; live field is Price |
 | Bedrooms | `myhome_15544` | Existing sample value `4`, matching DPG's four-bedroom listing |
-| Property Size | `myhome_340` | Existing sample value `123`, matching DPG's 123 Ha land size |
+| Property Size candidate | `myhome_340` | Existing sample value `123`, matching DPG's 123 Ha land size; not written until the configured unit is confirmed |
 | Year Built | `myhome_9733` | Existing sample value `2003`; importer writes only when source exposes a year |
 | Location address | `myhome_153_address` | Existing listing value |
 | Location latitude | `myhome_153_lat` | Existing listing coordinate |
@@ -22,7 +22,7 @@ The live read-only diagnostic and supplied Add New Listing screenshots confirm t
 | Gallery | `myhome_145` | Existing listing contains six WordPress attachment IDs |
 | Featured image | `_thumbnail_id` | Standard WordPress featured image metadata |
 
-The plugin now writes the verified numeric values for Bedrooms and Property Size, plus Year Built only when DPG supplies a year. The importer splits DPG city/suburb from the property URL and assigns Region/Subregion terms. It writes a location address but never guesses coordinates.
+The plugin writes Bedrooms and Year Built only when DPG supplies a year. Property Size remains preserved in source metadata until the field's configured unit (Ha or m²) is confirmed. The importer splits DPG city/suburb from the property URL and assigns Region/Subregion terms. It writes a location address but never guesses coordinates.
 
 ## Two numeric fields still need their IDs verified
 
@@ -34,7 +34,7 @@ To verify the IDs, open **MyHome Panel → Custom Fields** and use the Edit acti
 
 ## Size units
 
-The example's Property Size value of `123` aligns with the DPG land size of `123 Ha`. Confirm the configured unit on the Property Size field before importing all properties, because DPG land sizes can be expressed in hectares or square metres. Original values and units remain retained in DPG source metadata.
+The example's Property Size value of `123` aligns with the DPG land size of `123 Ha`. The plugin does not write `myhome_340` yet: confirm the configured unit on the Property Size field first, because DPG land sizes can be expressed in hectares or square metres. Original values and units remain retained in DPG source metadata.
 
 ## Source data and galleries
 
