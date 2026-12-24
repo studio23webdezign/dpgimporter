@@ -198,6 +198,16 @@ final class DPG_MyHome_Catalogue {
             return new WP_Error('dpg_html_invalid', 'Could not parse the listing HTML.');
         }
         $xpath = new DOMXPath($dom);
+
+        // Price extraction must use visible listing text, not inline CSS/JS.
+        // DPG embeds its gallery in scripts (read separately by extract_images)
+        // and some font/style strings contain patterns resembling currency.
+        $non_content_nodes = $xpath->query('//script | //style | //noscript');
+        foreach ($non_content_nodes as $non_content_node) {
+            if ($non_content_node->parentNode) {
+                $non_content_node->parentNode->removeChild($non_content_node);
+            }
+        }
         $text = $this->normalise_text($dom->textContent);
         $reference = '';
         if (preg_match('~/([0-9]+)/?$~', $url, $match)) {
