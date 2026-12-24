@@ -81,15 +81,67 @@ final class DPG_MyHome_Importer {
                 function runCatalogue(dryRun) {
                 var button = dryRun ? $('#dpg-catalogue-preview') : $('#dpg-catalogue-import');
                 var output = $('#dpg-catalogue-result');
-                button.prop('disabled', true).text(dryRun ? 'Scanning…' : 'Importing catalogue…');
+                button.prop('disabled', true);
+                output.prop('hidden', false).text('Discovering DPG catalogue pages…');
                 $.ajax({
-                    url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/catalogue-sync')); ?>,
-                    method: 'POST', contentType: 'application/json',
-                    data: JSON.stringify({dry_run: dryRun}),
+                    url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/catalogue-discover')); ?>,
+                    method: 'GET',
                     beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
-                }).done(function(response){ output.prop('hidden', false).text(JSON.stringify(response, null, 2)); })
-                  .fail(function(xhr){ output.prop('hidden', false).text(xhr.responseText || 'Catalogue operation failed.'); })
-                  .always(function(){ button.prop('disabled', false).text(dryRun ? 'Preview catalogue (no import)' : 'Import all DPG listings'); });
+                }).done(function(discovery){
+                    var urls = discovery.urls || [];
+                    if (dryRun) {
+                        $.ajax({
+                            url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/catalogue-batch')); ?>,
+                            method: 'POST', contentType: 'application/json',
+                            data: JSON.stringify({urls: urls.slice(0, 5), dry_run: true}),
+                            beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
+                        }).done(function(sample){
+                            output.text(JSON.stringify({catalogue_count: urls.length, preview_batch: sample}, null, 2));
+                        }).fail(function(xhr){ output.text(xhr.responseText || 'Preview failed.'); })
+                          .always(function(){ button.prop('disabled', false).text('Preview catalogue (no import)'); });
+                        return;
+                    }
+                    var summary = {catalogue_count: urls.length, processed: 0, created: 0, updated: 0, failed: 0, batches: []};
+                    function nextBatch(offset) {
+                        if (offset >= urls.length) {
+                            output.text(JSON.stringify(summary, null, 2));
+                            button.prop('disabled', false).text('Import all DPG listings');
+                            return;
+                        }
+                        var batch = urls.slice(offset, offset + 5);
+                        output.text('Importing listings ' + (offset + 1) + '–' + (offset + batch.length) + ' of ' + urls.length + '…');
+                        $.ajax({
+                            url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/catalogue-batch')); ?>,
+                            method: 'POST', contentType: 'application/json',
+                            data: JSON.stringify({urls: batch, dry_run: false}),
+                            beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
+                        }).done(function(result){
+                            summary.processed += batch.length;
+                            (result.errors || []).forEach(function(error){ summary.failed++; });
+                            var imported = result.import && result.import.results ? result.import.results : [];
+                            imported.forEach(function(item){
+                                if (item.status === 'success') {
+                                    if (item.action === 'created') summary.created++;
+                                    else summary.updated++;
+                                } else summary.failed++;
+                            });
+                            summary.batches.push({from: offset + 1, count: batch.length, result: result});
+                            nextBatch(offset + batch.length);
+                        }).fail(function(xhr){
+                            summary.failed += batch.length;
+                            summary.batches.push({from: offset + 1, count: batch.length, error: xhr.responseText || 'Request failed'});
+                            output.text(JSON.stringify(summary, null, 2));
+                            button.prop('disabled', false).text('Retry catalogue import');
+                        });
+                    }
+                    if (!urls.length) {
+                        output.text('No listing URLs were discovered.');
+                        button.prop('disabled', false).text('Import all DPG listings');
+                    } else nextBatch(0);
+                }).fail(function(xhr){
+                    output.text(xhr.responseText || 'Could not discover the DPG catalogue.');
+                    button.prop('disabled', false).text(dryRun ? 'Preview catalogue (no import)' : 'Import all DPG listings');
+                });
             }
             $('#dpg-catalogue-preview').on('click', function(){ runCatalogue(true); });
             $('#dpg-catalogue-import').on('click', function(){
