@@ -222,6 +222,7 @@ final class DPG_MyHome_Catalogue {
         $garages = $this->labelled_number($text, 'Garages?|Parking');
         $land_size = $this->labelled_value($text, 'Land size');
         $floor_size = $this->labelled_value($text, 'Floor size');
+        $year_built = $this->labelled_number($text, '(?:Year Built|Year of Construction)');
         $web_ref = '';
         if (preg_match('/Web Ref\\.?\\s*([A-Z0-9-]+)/i', $text, $m)) {
             $web_ref = $m[1];
@@ -244,6 +245,8 @@ final class DPG_MyHome_Catalogue {
             'garages' => $garages,
             'floor_size' => $floor_size,
             'erf_size' => $land_size,
+            'year_built' => $year_built,
+            'property_size' => $land_size,
             'property_type' => $property_type,
             'offer_type' => $offer_type,
             'price' => $price,
@@ -263,6 +266,8 @@ final class DPG_MyHome_Catalogue {
             'garages' => $garages,
             'floor_size' => $floor_size,
             'land_size' => $land_size,
+            'property_size' => $land_size,
+            'year_built' => $year_built,
             'property_type' => $property_type,
             'offer_type' => $offer_type,
             'city' => $city,
