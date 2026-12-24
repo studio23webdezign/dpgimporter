@@ -231,7 +231,7 @@ final class DPG_MyHome_Catalogue {
         $city = $location_parts['city'];
         $suburb = $location_parts['suburb'];
         $location = implode(', ', array_filter(array($suburb, $city)));
-        $images = $this->extract_images($xpath);
+        $images = $this->extract_images($xpath, $html);
 
         $offer_type = (false !== stripos($url, '/to-let/')) || preg_match('/\\bTo Let\\b/i', $title) ? 'To Let' : 'For Sale';
         $property_type = $this->property_type($title, $url);
@@ -249,6 +249,7 @@ final class DPG_MyHome_Catalogue {
             'price' => $price,
             'price_numeric' => $this->numeric_price_preview($price),
             'images_detected' => count($images),
+            'image_source' => $this->has_gallery_array($html) ? 'javascript_gallery_array' : 'html_image_markup_fallback',
             'image_formats_detected' => $this->image_formats($images),
             'location' => $location,
             'web_reference' => $web_ref,
@@ -333,11 +334,34 @@ final class DPG_MyHome_Catalogue {
         return array('city' => '', 'suburb' => '');
     }
 
-    private function extract_images(DOMXPath $xpath) {
+    private function extract_images(DOMXPath $xpath, $html = '') {
         $best = array();
+        $candidates = array();
+
+        // DPG puts the complete listing photo gallery in a JavaScript array.
+        // These images are not ordinary DOM <img> tags, so read the array
+        // directly before falling back to visible image markup.
+        $gallery_names = array('galleryImages', 'galleryModalPhotosSlides', 'galleryImagesSlides', 'galleryThumbnailsSlides');
+        foreach ($gallery_names as $gallery_name) {
+            $pattern = '/(?:const|let|var)\\s+' . preg_quote($gallery_name, '/') . '\\s*=\\s*\\[(.*?)\\n\\s*\\];/s';
+            if (preg_match($pattern, (string) $html, $gallery_match)) {
+                if (preg_match_all('~https?://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/[^"\\'\\s,]+~i', $gallery_match[1], $gallery_urls)) {
+                    foreach ($gallery_urls[0] as $gallery_url) {
+                        $candidates[] = html_entity_decode($gallery_url, ENT_QUOTES, 'UTF-8');
+                    }
+                }
+                // galleryImages is the canonical set. Avoid re-reading the
+                // modal/slide copies because they contain the same photos.
+                if ('galleryImages' === $gallery_name && $candidates) {
+                    break;
+                }
+            }
+        }
+
+        // Fallback/merge: include the visible property hero image. Agent,
+        // office, map, logo and theme-setting images are excluded below.
         $nodes = $xpath->query('//img | //source | //a[@href]');
         foreach ($nodes as $node) {
-            $candidates = array();
             foreach (array('src', 'data-src', 'data-lazy-src', 'data-original', 'href', 'srcset', 'data-srcset') as $attr) {
                 $value = trim($node->getAttribute($attr));
                 if (!$value) continue;
@@ -349,24 +373,23 @@ final class DPG_MyHome_Catalogue {
                     $candidates[] = $value;
                 }
             }
+        }
 
-            $alt = strtolower($node->getAttribute('alt'));
-            foreach ($candidates as $candidate) {
-                $candidate = html_entity_decode($candidate, ENT_QUOTES, 'UTF-8');
-                if (0 === strpos($candidate, '//')) {
-                    $candidate = 'https:' . $candidate;
-                } elseif (0 === strpos($candidate, '/')) {
-                    $candidate = 'https://www.dpgprop.co.za' . $candidate;
-                }
-                if (!preg_match('~^https://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/~i', $candidate)) continue;
-                if (preg_match('~/(?:agents?|maps?|logos?|offices?)/~i', $candidate) || preg_match('/agent|map|logo/i', $alt)) continue;
-                if (!preg_match('/\\.(?:jpg|jpeg|png|webp|avif|gif)(?:\\?|$)/i', $candidate)) continue;
+        foreach ($candidates as $candidate) {
+            $candidate = html_entity_decode(trim((string) $candidate), ENT_QUOTES, 'UTF-8');
+            if (0 === strpos($candidate, '//')) {
+                $candidate = 'https:' . $candidate;
+            } elseif (0 === strpos($candidate, '/')) {
+                $candidate = 'https://www.dpgprop.co.za' . $candidate;
+            }
+            if (!preg_match('~^https://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/~i', $candidate)) continue;
+            if (preg_match('~/(?:agents?|maps?|logos?|offices?|theme-settings|brochures|undefined)/~i', $candidate)) continue;
+            if (!preg_match('/\\.(?:jpg|jpeg|png|webp|avif|gif)(?:\\?|$)/i', $candidate)) continue;
 
-                $key = $this->image_asset_key($candidate);
-                $rank = $this->image_variant_rank($candidate);
-                if (!isset($best[$key]) || $rank > $best[$key]['rank']) {
-                    $best[$key] = array('url' => esc_url_raw($candidate), 'rank' => $rank);
-                }
+            $key = $this->image_asset_key($candidate);
+            $rank = $this->image_variant_rank($candidate);
+            if (!isset($best[$key]) || $rank > $best[$key]['rank']) {
+                $best[$key] = array('url' => esc_url_raw($candidate), 'rank' => $rank);
             }
         }
 
@@ -375,6 +398,10 @@ final class DPG_MyHome_Catalogue {
             if (!empty($item['url'])) $urls[] = $item['url'];
         }
         return array_values(array_unique($urls));
+    }
+
+    private function has_gallery_array($html) {
+        return (bool) preg_match('/(?:const|let|var)\\s+galleryImages\\s*=\\s*\\[/s', (string) $html);
     }
 
     private function image_asset_key($url) {
