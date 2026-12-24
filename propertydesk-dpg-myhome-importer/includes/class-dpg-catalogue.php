@@ -345,7 +345,7 @@ final class DPG_MyHome_Catalogue {
         foreach ($gallery_names as $gallery_name) {
             $pattern = '/(?:const|let|var)\\s+' . preg_quote($gallery_name, '/') . '\\s*=\\s*\\[(.*?)\\n\\s*\\];/s';
             if (preg_match($pattern, (string) $html, $gallery_match)) {
-                if (preg_match_all('~https?://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/[^"\\'\\s,]+~i', $gallery_match[1], $gallery_urls)) {
+                if (preg_match_all('~https?://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/[A-Za-z0-9._/-]+\\.(?:jpg|jpeg|png|webp|avif|gif)(?:\\?[^\\s,\\x22\\x27]*)?~i', $gallery_match[1], $gallery_urls)) {
                     foreach ($gallery_urls[0] as $gallery_url) {
                         $candidates[] = html_entity_decode($gallery_url, ENT_QUOTES, 'UTF-8');
                     }
