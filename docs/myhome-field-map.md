@@ -33,7 +33,6 @@ The sample listing shows values under these additional keys:
 | `myhome_340` | `123` | Not written until the field label/unit is confirmed |
 | `myhome_9733` | `2003` | Not written until the field label is confirmed |
 | `myhome_9694` | empty | Not written |
-| `myhome_15544` | `4` | Not assumed to mean bedrooms without the configured label |
 
 The DPG values for bedrooms, bathrooms, garages, land size and floor size remain preserved in `_pd_dpg_fields` and `_dpg_source_payload` until the actual field labels are confirmed. This avoids displaying a correct source value under the wrong MyHome heading.
 
