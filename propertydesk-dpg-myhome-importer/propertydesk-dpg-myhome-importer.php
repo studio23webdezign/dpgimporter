@@ -314,6 +314,7 @@ final class DPG_MyHome_Importer {
         }
 
         return rest_ensure_response(array(
+            'importer_version' => self::VERSION,
             'wordpress_version' => get_bloginfo('version'),
             'image_format_support' => $image_support,
             'myhome_post_type_registered' => post_type_exists(self::POST_TYPE),
