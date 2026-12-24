@@ -16,6 +16,16 @@ final class DPG_MyHome_Catalogue {
     }
 
     public function register_routes() {
+        register_rest_route('dpg-myhome/v1', '/catalogue-discover', array(
+            'methods' => WP_REST_Server::READABLE,
+            'callback' => array($this, 'discover'),
+            'permission_callback' => function () { return current_user_can('manage_options'); },
+        ));
+        register_rest_route('dpg-myhome/v1', '/catalogue-batch', array(
+            'methods' => WP_REST_Server::CREATABLE,
+            'callback' => array($this, 'import_batch'),
+            'permission_callback' => function () { return current_user_can('manage_options'); },
+        ));
         register_rest_route('dpg-myhome/v1', '/catalogue-sync', array(
             'methods' => WP_REST_Server::CREATABLE,
             'callback' => array($this, 'sync'),
@@ -26,6 +36,58 @@ final class DPG_MyHome_Catalogue {
                 'dry_run' => array('type' => 'boolean', 'default' => false),
                 'max_listings' => array('type' => 'integer', 'default' => 0),
             ),
+        ));
+    }
+
+    public function discover() {
+        $urls = $this->catalogue_urls();
+        if (!$urls) {
+            return new WP_Error('dpg_catalogue_empty', 'No property listing URLs were found on the DPG agent catalogue.', array('status' => 502));
+        }
+        return rest_ensure_response(array('success' => true, 'count' => count($urls), 'urls' => $urls));
+    }
+
+    public function import_batch(WP_REST_Request $request) {
+        $urls = $request->get_param('urls');
+        $dry_run = (bool) $request->get_param('dry_run');
+        if (!is_array($urls) || !$urls || count($urls) > 5) {
+            return new WP_Error('dpg_invalid_batch', 'Send between one and five listing URLs per batch.', array('status' => 400));
+        }
+        $listings = array();
+        $errors = array();
+        foreach ($urls as $url) {
+            $url = esc_url_raw($url);
+            if (0 !== strpos($url, 'https://www.dpgprop.co.za/results/')) {
+                $errors[] = array('url' => $url, 'error' => 'URL is outside the allowed DPG listings host/path.');
+                continue;
+            }
+            $html = $this->get_html($url);
+            if (is_wp_error($html)) {
+                $errors[] = array('url' => $url, 'error' => $html->get_error_message());
+                continue;
+            }
+            $data = $this->parse_listing($url, $html);
+            if (is_wp_error($data)) {
+                $errors[] = array('url' => $url, 'error' => $data->get_error_message());
+                continue;
+            }
+            $listings[] = $data;
+        }
+        if ($dry_run) {
+            return rest_ensure_response(array('success' => true, 'parsed' => count($listings), 'errors' => $errors, 'preview' => $listings));
+        }
+        if (!$listings) {
+            return rest_ensure_response(array('success' => false, 'parsed' => 0, 'errors' => $errors, 'import' => null));
+        }
+        $import_request = new WP_REST_Request('POST', '/dpg-myhome/v1/import');
+        $import_request->set_header('content-type', 'application/json');
+        $import_request->set_body(wp_json_encode(array('listings' => $listings)));
+        $response = rest_do_request($import_request);
+        return rest_ensure_response(array(
+            'success' => !$response->is_error(),
+            'parsed' => count($listings),
+            'errors' => $errors,
+            'import' => $response->get_data(),
         ));
     }
 
