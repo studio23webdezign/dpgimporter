@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.3.0';
+    const VERSION = '0.4.0';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -400,10 +400,10 @@ final class DPG_MyHome_Importer {
     }
 
     private function map_fields($post_id, array $data) {
-        // The WXR export confirms taxonomy names and the gallery key, but not numeric
-        // custom-field IDs. Store source values under stable DPG metadata instead of guessing.
+        // Keep a complete, stable copy of source values for fields whose MyHome
+        // IDs are site-specific and have not yet been verified.
         $fields = isset($data['fields']) && is_array($data['fields']) ? $data['fields'] : array();
-        foreach (array('bedrooms', 'bathrooms', 'garages', 'floor_size', 'land_size', 'property_type', 'offer_type', 'price', 'city') as $field) {
+        foreach (array('bedrooms', 'bathrooms', 'garages', 'floor_size', 'land_size', 'property_type', 'offer_type', 'price', 'city', 'suburb') as $field) {
             if (isset($data[$field])) {
                 $fields[$field] = $data[$field];
             }
@@ -424,10 +424,58 @@ final class DPG_MyHome_Importer {
         update_post_meta($post_id, '_pd_dpg_features', $this->normalise_list($data['features'] ?? array()));
         update_post_meta($post_id, '_pd_dpg_imported_at', current_time('mysql'));
         update_post_meta($post_id, '_pd_dpg_original_image_urls', $this->normalise_list($data['images'] ?? array()));
+
+        // Confirmed native MyHome taxonomies on this installation.
         $this->set_listing_term($post_id, 'myhome_14', $data['property_type'] ?? '');
         $offer_slug = (false !== stripos((string) ($data['offer_type'] ?? ''), 'let')) ? 'to-let' : 'for-sale';
         $this->set_listing_term($post_id, 'myhome_5495', $offer_slug);
+        $this->set_listing_term($post_id, 'myhome_9508', $data['city'] ?? '');
+        $this->set_listing_term($post_id, 'myhome_15545', $data['suburb'] ?? '');
+
+        // The live MyHome sample confirms that Price is stored numerically in
+        // myhome_130_myhome_13. Do not store formatted currency text in this key.
+        $price = $this->numeric_value($data['price'] ?? '');
+        if ('' !== $price) {
+            update_post_meta($post_id, 'myhome_130_myhome_13', $price);
+        }
+
+        // The location field is stored as separate address/latitude/longitude
+        // meta values. Set only a text address unless coordinates are supplied
+        // explicitly by a trusted source; never geocode or guess a map pin.
+        $address = sanitize_text_field((string) ($data['address'] ?? ''));
+        if (!$address) {
+            $parts = array_filter(array(
+                sanitize_text_field((string) ($data['suburb'] ?? '')),
+                sanitize_text_field((string) ($data['city'] ?? '')),
+            ));
+            $address = implode(', ', $parts);
+        }
+        if ($address) {
+            update_post_meta($post_id, 'myhome_153_address', $address);
+        }
+        if (isset($data['latitude'], $data['longitude']) && is_numeric($data['latitude']) && is_numeric($data['longitude'])) {
+            update_post_meta($post_id, 'myhome_153_lat', (string) $data['latitude']);
+            update_post_meta($post_id, 'myhome_153_lng', (string) $data['longitude']);
+        }
+
+        // Numeric fields such as bedrooms, bathrooms, garages and area are
+        // retained in _pd_dpg_fields until their exact site-specific MyHome
+        // Custom Fields labels are confirmed. Writing guessed IDs would make
+        // the front-end display incorrect attributes.
         update_post_meta($post_id, '_dpg_source_payload', $this->normalise_payload($data));
+    }
+
+    private function numeric_value($value) {
+        $value = trim((string) $value);
+        if ('' === $value || preg_match('/\\bPOA\\b/i', $value)) {
+            return '';
+        }
+        $value = str_replace(',', '', $value);
+        $value = preg_replace('/[^0-9.]/', '', $value);
+        if ('' === $value || !is_numeric($value)) {
+            return '';
+        }
+        return (string) (0 + $value);
     }
 
     private function set_listing_term($post_id, $taxonomy, $value) {
