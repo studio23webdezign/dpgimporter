@@ -1,0 +1,27 @@
+name: Retrieve MyHome theme archive
+
+on:
+  push:
+    paths:
+      - ".github/workflows/retrieve-myhome-theme.yml"
+  workflow_dispatch:
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download theme archive
+        run: |
+          curl -fL --retry 3 "https://raw.githubusercontent.com/studio23webdezign/PropertyDesk/main/myhome.zip" -o myhome.zip
+          unzip -q myhome.zip -d myhome
+      - name: Collect theme implementation
+        run: |
+          mkdir -p inspection
+          cp myhome.zip inspection/
+          find myhome -type f -name '*.php' | sort > inspection/php-files.txt
+          grep -RniE --include='*.php' "getImages\(|getGallery\(|get_gallery\(|getImages|register_post_type|register_taxonomy|register_meta|add_meta_box|myhome_[0-9]+" myhome > inspection/implementation-search.txt || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: myhome-theme-source
+          path: inspection/
+          if-no-files-found: error
