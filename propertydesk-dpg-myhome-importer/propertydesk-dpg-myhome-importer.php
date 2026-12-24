@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.6.2
+ * Version: 0.6.3
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.6.2';
+    const VERSION = '0.6.3';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -201,12 +201,21 @@ final class DPG_MyHome_Importer {
 
         // Include a small, read-only sample of existing MyHome field values.
         // This lets us map the real field IDs without guessing or changing posts.
+        $status_counts = array();
+        foreach (array('publish', 'draft', 'pending', 'private', 'future', 'trash') as $status_name) {
+            $status_counts[$status_name] = (int) wp_count_posts(self::POST_TYPE)->{$status_name};
+        }
+
+        // Include trash in the read-only sample. Existing test listings may
+        // have been moved there, and their price/gallery metadata is still
+        // useful to diagnose; this query never restores or updates them.
         $sample_posts = get_posts(array(
             'post_type' => self::POST_TYPE,
-            'post_status' => array('publish', 'draft', 'pending', 'private'),
-            'numberposts' => 3,
+            'post_status' => array('publish', 'draft', 'pending', 'private', 'future', 'trash'),
+            'numberposts' => 5,
             'orderby' => 'date',
             'order' => 'DESC',
+            'suppress_filters' => true,
         ));
         $sample_listings = array();
         foreach ($sample_posts as $sample_post) {
@@ -318,6 +327,7 @@ final class DPG_MyHome_Importer {
             'wordpress_version' => get_bloginfo('version'),
             'image_format_support' => $image_support,
             'myhome_post_type_registered' => post_type_exists(self::POST_TYPE),
+            'listing_post_counts_by_status' => $status_counts,
             'registered_taxonomies' => $taxonomies,
             'registered_meta_keys' => get_registered_meta_keys('post', self::POST_TYPE),
             'existing_listing_meta_keys' => $meta_keys,
