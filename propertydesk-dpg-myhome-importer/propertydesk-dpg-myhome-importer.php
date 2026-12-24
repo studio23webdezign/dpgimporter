@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.5.1
+ * Version: 0.6.0
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.5.1';
+    const VERSION = '0.6.0';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -234,7 +234,19 @@ final class DPG_MyHome_Importer {
             );
         }
 
+        $image_support = array();
+        foreach (array('jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'avif' => 'image/avif', 'gif' => 'image/gif') as $format => $mime_type) {
+            $image_support[$format] = array(
+                'mime_registered' => in_array($mime_type, array_values(wp_get_mime_types()), true),
+                'image_editor_supported' => function_exists('wp_image_editor_supports')
+                    ? wp_image_editor_supports(array('mime_type' => $mime_type))
+                    : false,
+            );
+        }
+
         return rest_ensure_response(array(
+            'wordpress_version' => get_bloginfo('version'),
+            'image_format_support' => $image_support,
             'myhome_post_type_registered' => post_type_exists(self::POST_TYPE),
             'registered_taxonomies' => $taxonomies,
             'registered_meta_keys' => get_registered_meta_keys('post', self::POST_TYPE),
@@ -381,7 +393,11 @@ final class DPG_MyHome_Importer {
             'post_id' => $post_id,
             'reference' => $reference,
             'title' => get_the_title($post_id),
-            'images_imported' => $images,
+            'price_source' => (string) ($data['price'] ?? ''),
+            'price_saved' => get_post_meta($post_id, 'myhome_130_myhome_13', true),
+            'price_status' => $this->numeric_value($data['price'] ?? '') !== '' ? 'saved_as_numeric_rand_amount' : 'no_numeric_price_poa_or_empty',
+            'images_imported' => is_array($images) ? (int) ($images['imported'] ?? 0) : 0,
+            'image_report' => $images,
             'url' => get_permalink($post_id),
         );
     }
@@ -436,7 +452,12 @@ final class DPG_MyHome_Importer {
         // myhome_130_myhome_13. Do not store formatted currency text in this key.
         $price = $this->numeric_value($data['price'] ?? '');
         if ('' !== $price) {
-            update_post_meta($post_id, 'myhome_130_myhome_13', $price);
+            // Match the decimal storage format already used by MyHome listings.
+            update_post_meta($post_id, 'myhome_130_myhome_13', number_format((float) $price, 2, '.', ''));
+        } else {
+            // Do not leave an old numeric price displayed when DPG changes a
+            // listing to POA or no longer publishes a price.
+            delete_post_meta($post_id, 'myhome_130_myhome_13');
         }
 
         // The location field is stored as separate address/latitude/longitude
@@ -497,7 +518,7 @@ final class DPG_MyHome_Importer {
         if ('' === $value || !is_numeric($value)) {
             return '';
         }
-        return (string) (0 + $value);
+        return number_format((float) $value, 2, '.', '');
     }
 
     private function set_listing_term($post_id, $taxonomy, $value) {
@@ -516,57 +537,115 @@ final class DPG_MyHome_Importer {
     }
 
     private function import_images($post_id, $images) {
-        $images = $this->normalise_list($images);
-        if (!$images) {
-            return 0;
-        }
-        require_once ABSPATH . 'wp-admin/includes/media.php';
-        require_once ABSPATH . 'wp-admin/includes/file.php';
-        require_once ABSPATH . 'wp-admin/includes/image.php';
-
+        $images = array_values(array_unique($this->normalise_list($images)));
         $attachment_ids = get_post_meta($post_id, '_dpg_gallery_attachment_ids', true);
         if (!is_array($attachment_ids) || !$attachment_ids) {
-            // Reuse galleries already present on this site's MyHome listings.
             $attachment_ids = get_post_meta($post_id, 'myhome_145', true);
         }
         $attachment_ids = is_array($attachment_ids) ? array_map('intval', $attachment_ids) : array();
+        $attachment_ids = array_values(array_unique(array_filter($attachment_ids, function($id) {
+            return get_post_type($id) === 'attachment';
+        })));
+
         $known_urls = get_post_meta($post_id, '_dpg_gallery_source_urls', true);
         $known_urls = is_array($known_urls) ? $known_urls : array();
         if (!$known_urls && $attachment_ids) {
             foreach ($attachment_ids as $existing_attachment_id) {
-                $source_url = get_post_meta($existing_attachment_id, '_pd_dpg_original_image_url', true);
+                $source_url = get_post_meta($existing_attachment_id, '_dpg_source_image_url', true);
+                if (!$source_url) $source_url = get_post_meta($existing_attachment_id, '_pd_dpg_original_image_url', true);
                 if (!$source_url) $source_url = get_post_meta($existing_attachment_id, '_dpg_original_image_url', true);
                 if ($source_url) $known_urls[] = esc_url_raw($source_url);
             }
         }
-        $imported = 0;
 
-        foreach (array_values(array_unique($images)) as $image_url) {
+        $report = array(
+            'requested' => count($images),
+            'imported' => 0,
+            'reused' => 0,
+            'failed' => array(),
+            'gallery_count' => count($attachment_ids),
+            'attachment_ids' => $attachment_ids,
+            'avif_editor_supported' => function_exists('wp_image_editor_supports')
+                ? wp_image_editor_supports(array('mime_type' => 'image/avif'))
+                : false,
+        );
+
+        if (!$images) {
+            return $report;
+        }
+
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+
+        $allowed_image_mimes = array(
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+            'image/avif' => 'avif',
+            'image/gif' => 'gif',
+        );
+
+        foreach ($images as $image_url) {
             $image_url = esc_url_raw($image_url);
-            if (!$image_url || !wp_http_validate_url($image_url) || in_array($image_url, $known_urls, true)) {
+            if (!$image_url || !wp_http_validate_url($image_url)) {
+                $report['failed'][] = array('url' => $image_url, 'reason' => 'invalid_or_unsafe_url');
                 continue;
             }
-            $response = wp_safe_remote_get($image_url, array('timeout' => 25, 'redirection' => 5));
-            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {
+            if (in_array($image_url, $known_urls, true)) {
+                $report['reused']++;
                 continue;
             }
+
+            $response = wp_safe_remote_get($image_url, array(
+                'timeout' => 30,
+                'redirection' => 5,
+                'limit_response_size' => 30 * 1024 * 1024,
+                'headers' => array('Accept' => 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'),
+            ));
+            if (is_wp_error($response)) {
+                $report['failed'][] = array('url' => $image_url, 'reason' => $response->get_error_message());
+                continue;
+            }
+
+            $status = (int) wp_remote_retrieve_response_code($response);
+            if (200 !== $status) {
+                $report['failed'][] = array('url' => $image_url, 'reason' => 'http_' . $status);
+                continue;
+            }
+
             $body = wp_remote_retrieve_body($response);
-            $content_type = (string) wp_remote_retrieve_header($response, 'content-type');
-            if (!$body || 0 !== strpos($content_type, 'image/')) {
+            $content_type = strtolower(trim(explode(';', (string) wp_remote_retrieve_header($response, 'content-type'))[0]));
+            if (!$body || !isset($allowed_image_mimes[$content_type])) {
+                $report['failed'][] = array(
+                    'url' => $image_url,
+                    'reason' => !$body ? 'empty_response_body' : 'unsupported_content_type_' . ($content_type ?: 'missing'),
+                );
                 continue;
             }
+
             $filename = $this->filename_from_url($image_url, $content_type);
+            $filetype = wp_check_filetype($filename, null);
+            // Older WordPress installs may not register AVIF as an allowed
+            // upload MIME. The file is still a validated raster image from the
+            // DPG CDN, so retain it as an image/avif attachment; thumbnails are
+            // generated only when the server's image editor supports AVIF.
+            if (empty($filetype['type'])) {
+                $filetype = array('ext' => $allowed_image_mimes[$content_type], 'type' => $content_type);
+            }
+            if ($filetype['type'] !== $content_type) {
+                $report['failed'][] = array('url' => $image_url, 'reason' => 'content_type_extension_mismatch');
+                continue;
+            }
+
             $upload = wp_upload_bits($filename, null, $body);
             if (!empty($upload['error'])) {
+                $report['failed'][] = array('url' => $image_url, 'reason' => (string) $upload['error']);
                 continue;
             }
-            $filetype = wp_check_filetype($upload['file'], null);
-            if (empty($filetype['type']) || false === strpos($filetype['type'], 'image/')) {
-                @unlink($upload['file']);
-                continue;
-            }
+
             $attachment = array(
-                'post_mime_type' => $filetype['type'],
+                'post_mime_type' => $content_type,
                 'post_title' => sanitize_text_field(pathinfo($filename, PATHINFO_FILENAME)),
                 'post_content' => '',
                 'post_status' => 'inherit',
@@ -575,29 +654,48 @@ final class DPG_MyHome_Importer {
             $attachment_id = wp_insert_attachment($attachment, $upload['file'], $post_id, true);
             if (is_wp_error($attachment_id)) {
                 @unlink($upload['file']);
+                $report['failed'][] = array('url' => $image_url, 'reason' => $attachment_id->get_error_message());
                 continue;
             }
-            $metadata = wp_generate_attachment_metadata($attachment_id, $upload['file']);
-            if (is_array($metadata)) {
-                wp_update_attachment_metadata($attachment_id, $metadata);
+
+            update_post_meta($attachment_id, '_dpg_source_image_url', $image_url);
+            $can_process = function_exists('wp_image_editor_supports')
+                ? wp_image_editor_supports(array('mime_type' => $content_type))
+                : in_array($content_type, array('image/jpeg', 'image/png', 'image/gif'), true);
+            if ($can_process) {
+                $metadata = wp_generate_attachment_metadata($attachment_id, $upload['file']);
+                if (is_array($metadata) && $metadata) {
+                    wp_update_attachment_metadata($attachment_id, $metadata);
+                }
+            } else {
+                $report['failed'][] = array(
+                    'url' => $image_url,
+                    'reason' => 'original_attached_but_server_cannot_generate_thumbnails_for_' . str_replace('/', '_', $content_type),
+                );
             }
+
             $attachment_ids[] = (int) $attachment_id;
             $known_urls[] = $image_url;
-            $imported++;
+            $report['imported']++;
         }
 
-        $attachment_ids = array_values(array_unique(array_filter($attachment_ids)));
+        $attachment_ids = array_values(array_unique(array_filter($attachment_ids, function($id) {
+            return get_post_type($id) === 'attachment';
+        })));
         update_post_meta($post_id, '_dpg_gallery_attachment_ids', $attachment_ids);
         update_post_meta($post_id, '_dpg_gallery_source_urls', array_values(array_unique($known_urls)));
 
         if ($attachment_ids) {
-            // Keep WordPress featured image and MyHome-compatible gallery metadata in sync.
             if (!has_post_thumbnail($post_id)) {
                 set_post_thumbnail($post_id, $attachment_ids[0]);
             }
+            // Native MyHome gallery: an array of WordPress attachment IDs.
             update_post_meta($post_id, 'myhome_145', $attachment_ids);
         }
-        return $imported;
+
+        $report['gallery_count'] = count($attachment_ids);
+        $report['attachment_ids'] = $attachment_ids;
+        return $report;
     }
 
     private function normalise_payload(array $data) {
@@ -636,12 +734,22 @@ final class DPG_MyHome_Importer {
     }
 
     private function filename_from_url($url, $content_type) {
+        $extensions = array(
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+            'image/avif' => 'avif',
+            'image/gif' => 'gif',
+        );
+        $mime = strtolower(trim(explode(';', (string) $content_type)[0]));
+        $expected_extension = isset($extensions[$mime]) ? $extensions[$mime] : 'jpg';
         $path = (string) wp_parse_url($url, PHP_URL_PATH);
         $name = sanitize_file_name(basename($path));
-        if (!$name || false === strpos($name, '.')) {
-            $extensions = array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif');
-            $ext = isset($extensions[strtolower(trim(explode(';', $content_type)[0]))]) ? $extensions[strtolower(trim(explode(';', $content_type)[0]))] : 'jpg';
-            $name = 'dpg-image-' . substr(md5($url), 0, 12) . '.' . $ext;
+        $actual_extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+
+        if (!$name || !$actual_extension || $actual_extension !== $expected_extension
+            && !('image/jpeg' === $mime && in_array($actual_extension, array('jpeg', 'jpg'), true))) {
+            $name = 'dpg-image-' . substr(md5($url), 0, 16) . '.' . $expected_extension;
         }
         return $name;
     }
