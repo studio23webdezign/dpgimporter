@@ -170,10 +170,7 @@ final class DPG_MyHome_Catalogue {
         $location = $this->extract_location($text, $url);
         $images = $this->extract_images($xpath);
 
-        $offer_type = (false !== stripos($url, '/to-let/')) ? 'To Let' : 'For Sale';
-        if (false !== stripos($text, 'To Let')) {
-            $offer_type = 'To Let';
-        }
+        $offer_type = (false !== stripos($url, '/to-let/')) || preg_match('/\\bTo Let\\b/i', $title) ? 'To Let' : 'For Sale';
         $property_type = $this->property_type($title, $url);
 
         $fields = array(
