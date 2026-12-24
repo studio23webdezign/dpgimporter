@@ -3,7 +3,7 @@ Contributors: propertydesk
 Tags: dpg, myhome, real-estate, property-import
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 0.2.0
+Stable tag: 0.4.0
 License: GPLv2 or later
 
 Imports DPG property listings into MyHome listing posts. Includes agent catalogue crawling, reference-based updates, structured source metadata, taxonomy assignment and native MyHome image galleries.
@@ -26,9 +26,14 @@ The supplied MyHome WordPress export confirms:
 - Listing post type: myhome_listing
 - Property type taxonomy: myhome_14
 - Offer type taxonomy: myhome_5495
-- Listing gallery meta key: myhome_145 (serialized attachment ID array)
+- Region taxonomy: myhome_9508
+- Subregion taxonomy: myhome_15545
+- Features taxonomy: myhome_4661
+- Price numeric meta key: myhome_130_myhome_13
+- Location meta keys: myhome_153_address, myhome_153_lat, myhome_153_lng
+- Listing gallery meta key: myhome_145 (attachment ID array)
 
-The supplied export does not establish the active MyHome custom-field IDs for price, bedrooms, bathrooms, floor size or erf size. These values are retained in _pd_dpg_fields and individual _pd_dpg_* metadata rather than written to guessed MyHome field IDs. A final mapping to the live site's configured MyHome fields requires inspecting that site's MyHome field configuration.
+The live diagnostic confirms the Price, location and gallery structures. DPG city/suburb values are assigned to the site's Region/Subregion taxonomies. The remaining numeric custom fields (including myhome_15544, myhome_5462, myhome_5463, myhome_340 and myhome_9733) are not written until their actual labels and units are confirmed. Bedroom, bathroom, garage and size values remain preserved in _pd_dpg_fields and _dpg_source_payload rather than being written to guessed fields.
 
 == Images ==
 Image URLs are extracted from the listing page's CloudFront media gallery and downloaded into the WordPress Media Library. The first imported image becomes the featured image; all imported attachment IDs are written to myhome_145. The crawler filters obvious agent, map and logo images.
