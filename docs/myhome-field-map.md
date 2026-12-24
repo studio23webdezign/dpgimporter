@@ -1,30 +1,42 @@
 # MyHome field mapping
 
-This file is the single checklist for validating theme-specific fields before release.
+## Confirmed from the site's own WordPress export
 
-## Candidate mappings (not yet source-verified)
+The export `northernrealityestate.WordPress.2026-12-24.xml` in `studio23webdezign/PropertyDesk` contains three `myhome_listing` records. The first record establishes these native structures:
 
-| DPG field | Candidate MyHome meta key |
-|---|---|
-| Bedrooms | `myhome_5463` |
-| Bathrooms | `myhome_5462` |
-| Sale price | `myhome_130_myhome_13` |
-| Rental price | `myhome_5974_myhome_13` |
-| Land / erf size | `myhome_340` |
-| Address | `myhome_153_address` |
-| Latitude | `myhome_153_lat` |
-| Longitude | `myhome_153_lng` |
-| Garages | `myhome_15544` |
-| Region taxonomy | `myhome_9508` |
-| Subregion taxonomy | `myhome_15545` |
-| Offer type taxonomy | `myhome_5495` |
-| Property type taxonomy | `myhome_14` |
-| Features taxonomy | `myhome_4661` |
+| Purpose | Confirmed key | Evidence |
+|---|---|---|
+| Listing post type | `myhome_listing` | WXR post_type |
+| Property type | `myhome_14` | WXR category domain; sample term Farm |
+| Offer type | `myhome_5495` | WXR category domain; sample term For Sale |
+| Listing gallery | `myhome_145` | WXR postmeta; PHP-serialized array of attachment IDs |
+| Featured image | `_thumbnail_id` | Standard WordPress featured image metadata |
 
-Gallery candidates `myhome_344` and `myhome_145` are both written pending verification. The source theme must determine the canonical key and expected serialized value format.
+The theme templates call the current listing model's `getImages()` and `getMainImage()` methods. The imported WXR confirms that MyHome's gallery is represented by attachment IDs in `myhome_145`. The plugin now writes that key and sets the featured image.
 
-## Verification source
+## Source fields retained
 
-The MyHome theme archive is stored in the companion repository at `studio23webdezign/PropertyDesk/myhome.zip`. Inspect the exact theme version's registration of listing meta fields, taxonomies, and gallery rendering before changing this table to verified status.
+The sample export also records DPG data using these source metadata names:
 
-Do not infer coordinates, full street addresses, taxonomy IDs, or missing listing facts.
+- `_pd_dpg_source_id`
+- `_pd_dpg_source_url`
+- `_pd_dpg_fields`
+- `_pd_dpg_price`
+- `_pd_dpg_location`
+- `_pd_dpg_bedrooms`
+- `_pd_dpg_bathrooms`
+- `_pd_dpg_floor_size`
+- `_pd_dpg_erf_size`
+- `_pd_dpg_imported_at`
+
+The importer stores structured DPG fields under these compatible names and additionally keeps a normalized source payload for future remapping.
+
+## Not yet verified
+
+The supplied `myhome.zip` is the parent theme. It uses model objects supplied by the MyHome core plugin; that core plugin's custom-field registration/storage implementation is not included in this archive. The WXR sample does not contain the configured MyHome field IDs for bedrooms, bathrooms, price, garages, land size or floor size.
+
+Do not write guessed IDs such as `myhome_5463`, `myhome_5462`, `myhome_130_myhome_13`, `myhome_340`, or `myhome_15544`. Those are intentionally not used by the importer until the live MyHome field configuration can be inspected.
+
+## Location rules
+
+DPG's visible location is generally an area/city, not a street address. The importer must not invent street addresses or latitude/longitude. It retains the source location as DPG metadata.
