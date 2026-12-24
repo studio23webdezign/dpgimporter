@@ -3,7 +3,7 @@ Contributors: propertydesk
 Tags: dpg, myhome, real-estate, property-import
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 0.5.1
+Stable tag: 0.6.0
 License: GPLv2 or later
 
 Imports DPG property listings into MyHome listing posts. Includes agent catalogue crawling, reference-based updates, structured source metadata, taxonomy assignment and native MyHome image galleries.
@@ -38,8 +38,12 @@ The site's live diagnostics and Add New Listing screenshots confirm these struct
 
 The Add New Listing screenshots confirm the visible field labels. The sample listing values strongly match Bedrooms=4 and Year Built=2003. Property Size appears to use myhome_340 with a sample value of 123, matching the DPG listing's 123 Ha land size, but the importer does not write this field until the configured unit (Ha or m²) is confirmed. The IDs myhome_5462 and myhome_5463 both contain 3 in the sample, so Bathrooms versus Vehicle Spaces is still ambiguous; the importer does not write these until their field IDs are confirmed. Original Bathrooms, vehicle-space/garage, floor-size and land-size values remain preserved in _pd_dpg_fields and _dpg_source_payload.
 
+Price values are parsed from the property price area before the Monthly Bond Repayment section, preventing bond estimates or adjacent property-size digits from being interpreted as the asking price. The numeric amount is saved to myhome_130_myhome_13 as a decimal string (for example, 28500000.00), matching the existing MyHome record. POA or missing prices clear the native numeric price key so an old value is not left displayed. Each import response reports the raw source price and saved numeric MyHome value.
+
 == Images ==
-Image URLs are extracted from the listing page's CloudFront media gallery and downloaded into the WordPress Media Library. The first imported image becomes the featured image; all imported attachment IDs are written to myhome_145. The crawler filters obvious agent, map and logo images.
+Image URLs are extracted from DPG's JavaScript galleryImages array as well as visible image markup. DPG provides responsive image variants; the importer deduplicates them by original asset and selects the highest available resolution, rather than importing multiple thumbnail sizes of the same photo. Agent portraits, maps, logos, office/theme images, brochures and undefined assets are excluded. The importer downloads the actual property photos into the WordPress Media Library, writes their attachment IDs to the MyHome gallery key myhome_145, and uses the first photo as the featured image. Import responses report requested/imported/reused images, failures, warnings, gallery count and attachment IDs.
+
+DPG currently serves listing gallery images in AVIF format. The plugin retains AVIF originals as image attachments even where the server cannot generate AVIF thumbnails, and reports that condition as a warning. The read-only MyHome diagnostic now reports WordPress version and image-editor support for JPEG, PNG, WebP, AVIF and GIF. Check the AVIF status before a bulk import; WordPress AVIF processing depends on the server's GD or Imagick support.
 
 == Security and safety ==
 Catalogue and JSON imports require an administrator with manage_options capability and a valid WordPress REST nonce. The crawler performs read-only requests to DPG. Existing matching listings are updated; no existing posts or attachments are deleted.
