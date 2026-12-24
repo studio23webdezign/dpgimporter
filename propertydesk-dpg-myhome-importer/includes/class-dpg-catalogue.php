@@ -264,6 +264,7 @@ final class DPG_MyHome_Catalogue {
             'price' => $price,
             'price_numeric' => $this->numeric_price_preview($price),
             'images_detected' => count($images),
+            'image_source' => $this->has_gallery_array($html) ? 'javascript_gallery_array' : 'html_image_markup_fallback',
             'image_formats_detected' => $this->image_formats($images),
             'bedrooms' => $bedrooms,
             'bathrooms' => $bathrooms,
