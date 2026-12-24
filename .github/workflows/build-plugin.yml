@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate PHP
-        run: php -l propertydesk-dpg-myhome-importer/propertydesk-dpg-myhome-importer.php
+        run: find propertydesk-dpg-myhome-importer -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: Create installable ZIP
         run: |
           cd propertydesk-dpg-myhome-importer
