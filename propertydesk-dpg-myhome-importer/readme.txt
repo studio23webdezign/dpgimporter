@@ -13,12 +13,13 @@ Imports DPG property listings into MyHome listing posts. Includes agent catalogu
 2. Upload it through Plugins > Add New > Upload Plugin.
 3. Activate the plugin.
 4. Open DPG Importer in the WordPress admin menu.
-5. Use "Preview catalogue" first. It scans the agent 18431 catalogue and displays a sample without creating posts.
-6. Use "Import all DPG listings" to create or update listings.
+5. Use "Inspect MyHome configuration" to report the active MyHome post type, taxonomies, registered metadata and existing listing metadata keys.
+6. Use "Preview catalogue" first. It scans the agent 18431 catalogue and displays a sample without creating posts.
+7. Use "Import all DPG listings" to create or update listings in sequential five-listing batches.
 
 == Catalogue source ==
 The catalogue source is https://www.dpgprop.co.za/results/agent/18431/.
-The crawler follows paginated catalogue results and fetches each property page. Numeric DPG listing IDs are used for deduplication. The plugin does not delete listings.
+The crawler follows paginated catalogue results and fetches each property page. Numeric DPG listing IDs are used for deduplication. Five listings are processed per request to reduce timeout risk. The plugin does not delete listings.
 
 == MyHome integration ==
 The supplied MyHome WordPress export confirms:
