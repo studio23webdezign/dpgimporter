@@ -3,7 +3,7 @@ Contributors: propertydesk
 Tags: dpg, myhome, real-estate, property-import
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.5.1
 License: GPLv2 or later
 
 Imports DPG property listings into MyHome listing posts. Includes agent catalogue crawling, reference-based updates, structured source metadata, taxonomy assignment and native MyHome image galleries.
@@ -36,7 +36,7 @@ The supplied MyHome WordPress export confirms:
 - Location meta keys: myhome_153_address, myhome_153_lat, myhome_153_lng
 - Listing gallery meta key: myhome_145 (attachment ID array)
 
-The Add New Listing screenshots confirm the visible field labels. The sample listing values strongly match Bedrooms=4, Property Size=123 (123 Ha), and Year Built=2003. The IDs myhome_5462 and myhome_5463 both contain 3 in the sample, so Bathrooms versus Vehicle Spaces is still ambiguous; the importer does not write these until the field IDs are confirmed. Original Bathrooms, vehicle-space/garage, floor-size and land-size values remain preserved in _pd_dpg_fields and _dpg_source_payload. Confirm the configured Property Size unit in MyHome Panel > Custom Fields before bulk importing mixed hectares/square-metre listings.
+The Add New Listing screenshots confirm the visible field labels. The sample listing values strongly match Bedrooms=4 and Year Built=2003. Property Size appears to use myhome_340 with a sample value of 123, matching the DPG listing's 123 Ha land size, but the importer does not write this field until the configured unit (Ha or m²) is confirmed. The IDs myhome_5462 and myhome_5463 both contain 3 in the sample, so Bathrooms versus Vehicle Spaces is still ambiguous; the importer does not write these until their field IDs are confirmed. Original Bathrooms, vehicle-space/garage, floor-size and land-size values remain preserved in _pd_dpg_fields and _dpg_source_payload.
 
 == Images ==
 Image URLs are extracted from the listing page's CloudFront media gallery and downloaded into the WordPress Media Library. The first imported image becomes the featured image; all imported attachment IDs are written to myhome_145. The crawler filters obvious agent, map and logo images.
