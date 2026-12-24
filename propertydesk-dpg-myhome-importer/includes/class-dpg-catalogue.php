@@ -229,7 +229,10 @@ final class DPG_MyHome_Catalogue {
 
         $description = $this->extract_description($text);
         $features = $this->extract_features($text);
-        $location = $this->extract_location($text, $url);
+        $location_parts = $this->extract_location_parts($text, $url);
+        $city = $location_parts['city'];
+        $suburb = $location_parts['suburb'];
+        $location = implode(', ', array_filter(array($suburb, $city)));
         $images = $this->extract_images($xpath);
 
         $offer_type = (false !== stripos($url, '/to-let/')) || preg_match('/\\bTo Let\\b/i', $title) ? 'To Let' : 'For Sale';
@@ -262,8 +265,8 @@ final class DPG_MyHome_Catalogue {
             'land_size' => $land_size,
             'property_type' => $property_type,
             'offer_type' => $offer_type,
-            'city' => $location,
-            'suburb' => $location,
+            'city' => $city,
+            'suburb' => $suburb,
             'features' => $features,
             'images' => $images,
             'fields' => $fields,
@@ -306,14 +309,20 @@ final class DPG_MyHome_Catalogue {
         return $items;
     }
 
-    private function extract_location($text, $url) {
-        if (preg_match('/(?:^|\\s)([A-Z][A-Za-z .-]+,\\s*[A-Z][A-Za-z .-]+)\\s+(?:Street map|Street view)/', $text, $m)) {
-            return trim($m[1]);
+    private function extract_location_parts($text, $url) {
+        // DPG detail pages commonly show "Suburb, City" near the map.
+        if (preg_match('/(?:^|\\s)([A-Z][A-Za-z .-]+),\\s*([A-Z][A-Za-z .-]+)\\s+(?:Street map|Street view)/', $text, $m)) {
+            return array('suburb' => trim($m[1]), 'city' => trim($m[2]));
         }
+
+        // DPG listing URLs encode /city/suburb/ before the property type and ID.
         if (preg_match('~/results/[^/]+/[^/]+/([^/]+)/([^/]+)/[^/]+/[0-9]+/?$~', $url, $m)) {
-            return ucwords(str_replace('-', ' ', $m[2]));
+            return array(
+                'city' => ucwords(str_replace('-', ' ', $m[1])),
+                'suburb' => ucwords(str_replace('-', ' ', $m[2])),
+            );
         }
-        return '';
+        return array('city' => '', 'suburb' => '');
     }
 
     private function extract_images(DOMXPath $xpath) {
