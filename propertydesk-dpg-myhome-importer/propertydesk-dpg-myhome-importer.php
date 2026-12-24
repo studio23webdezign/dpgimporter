@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.6.1
+ * Version: 0.6.2
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.6.1';
+    const VERSION = '0.6.2';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -219,6 +219,58 @@ final class DPG_MyHome_Importer {
                 $value = isset($values[0]) ? maybe_unserialize($values[0]) : '';
                 $myhome_meta[$key] = $this->diagnostic_value($value);
             }
+
+            // Compare the exact DPG source price saved by the importer with the
+            // native MyHome price value; do not rely only on the rendered UI.
+            $source_payload = get_post_meta($sample_post->ID, '_dpg_source_payload', true);
+            if (!is_array($source_payload)) {
+                $source_payload = array();
+            }
+            $raw_source_price = get_post_meta($sample_post->ID, '_pd_dpg_price', true);
+            if ('' === (string) $raw_source_price && isset($source_payload['price'])) {
+                $raw_source_price = $source_payload['price'];
+            }
+            $expected_price = $this->numeric_value($raw_source_price);
+            $native_price = get_post_meta($sample_post->ID, 'myhome_130_myhome_13', true);
+            $expected_price_decimal = '' !== $expected_price ? number_format((float) $expected_price, 2, '.', '') : '';
+            $native_price_decimal = is_numeric($native_price) ? number_format((float) $native_price, 2, '.', '') : '';
+
+            // Verify that the native gallery IDs really resolve to image
+            // attachments and inspect a small sample of the actual files.
+            $gallery_ids = get_post_meta($sample_post->ID, 'myhome_145', true);
+            $gallery_ids = is_array($gallery_ids) ? array_values(array_filter(array_map('intval', $gallery_ids))) : array();
+            $gallery_source_urls = get_post_meta($sample_post->ID, '_dpg_gallery_source_urls', true);
+            $gallery_source_urls = is_array($gallery_source_urls) ? $gallery_source_urls : array();
+            $mime_counts = array();
+            $valid_attachment_count = 0;
+            $missing_attachment_ids = array();
+            $attachment_samples = array();
+            foreach ($gallery_ids as $attachment_id) {
+                if ('attachment' !== get_post_type($attachment_id)) {
+                    $missing_attachment_ids[] = $attachment_id;
+                    continue;
+                }
+                $valid_attachment_count++;
+                $mime = (string) get_post_mime_type($attachment_id);
+                $mime_counts[$mime] = isset($mime_counts[$mime]) ? $mime_counts[$mime] + 1 : 1;
+                if (count($attachment_samples) < 5) {
+                    $file = get_attached_file($attachment_id);
+                    $attachment_meta = wp_get_attachment_metadata($attachment_id);
+                    $source_image_url = get_post_meta($attachment_id, '_dpg_source_image_url', true);
+                    if (!$source_image_url) {
+                        $source_image_url = get_post_meta($attachment_id, '_pd_dpg_original_image_url', true);
+                    }
+                    $attachment_samples[] = array(
+                        'attachment_id' => $attachment_id,
+                        'mime_type' => $mime,
+                        'file_name' => $file ? basename($file) : '',
+                        'width' => is_array($attachment_meta) ? (int) ($attachment_meta['width'] ?? 0) : 0,
+                        'height' => is_array($attachment_meta) ? (int) ($attachment_meta['height'] ?? 0) : 0,
+                        'source_image_url' => esc_url_raw((string) $source_image_url),
+                    );
+                }
+            }
+
             $terms = array();
             foreach (get_object_taxonomies(self::POST_TYPE) as $taxonomy_name) {
                 $assigned = wp_get_object_terms($sample_post->ID, $taxonomy_name, array('fields' => 'names'));
@@ -228,8 +280,25 @@ final class DPG_MyHome_Importer {
             }
             $sample_listings[] = array(
                 'post_id' => (int) $sample_post->ID,
+                'post_status' => get_post_status($sample_post->ID),
                 'title' => get_the_title($sample_post->ID),
+                'permalink' => get_permalink($sample_post->ID),
                 'myhome_meta_values' => $myhome_meta,
+                'price_audit' => array(
+                    'raw_dpg_price' => $this->diagnostic_value($raw_source_price),
+                    'source_payload_price' => $this->diagnostic_value($source_payload['price'] ?? ''),
+                    'expected_native_price' => $expected_price_decimal,
+                    'saved_myhome_price' => $this->diagnostic_value($native_price),
+                    'price_matches_source' => '' !== $expected_price_decimal && $expected_price_decimal === $native_price_decimal,
+                ),
+                'gallery_audit' => array(
+                    'myhome_gallery_attachment_count' => count($gallery_ids),
+                    'valid_image_attachment_count' => $valid_attachment_count,
+                    'missing_or_invalid_attachment_ids' => $missing_attachment_ids,
+                    'mime_type_counts' => $mime_counts,
+                    'saved_source_url_count' => count($gallery_source_urls),
+                    'sample_attachments' => $attachment_samples,
+                ),
                 'assigned_taxonomy_terms' => $terms,
             );
         }
