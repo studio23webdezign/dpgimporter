@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.2.0
+ * Version: 0.3.0
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.2.0';
+    const VERSION = '0.3.0';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -198,13 +198,76 @@ final class DPG_MyHome_Importer {
         foreach (get_object_taxonomies(self::POST_TYPE, 'objects') as $taxonomy) {
             $taxonomies[] = array('name' => $taxonomy->name, 'label' => $taxonomy->label);
         }
+
+        // Include a small, read-only sample of existing MyHome field values.
+        // This lets us map the real field IDs without guessing or changing posts.
+        $sample_posts = get_posts(array(
+            'post_type' => self::POST_TYPE,
+            'post_status' => array('publish', 'draft', 'pending', 'private'),
+            'numberposts' => 3,
+            'orderby' => 'date',
+            'order' => 'DESC',
+        ));
+        $sample_listings = array();
+        foreach ($sample_posts as $sample_post) {
+            $raw_meta = get_post_meta($sample_post->ID);
+            $myhome_meta = array();
+            foreach ($raw_meta as $key => $values) {
+                if (0 !== strpos($key, 'myhome_')) {
+                    continue;
+                }
+                $value = isset($values[0]) ? maybe_unserialize($values[0]) : '';
+                $myhome_meta[$key] = $this->diagnostic_value($value);
+            }
+            $terms = array();
+            foreach (get_object_taxonomies(self::POST_TYPE) as $taxonomy_name) {
+                $assigned = wp_get_object_terms($sample_post->ID, $taxonomy_name, array('fields' => 'names'));
+                if (!is_wp_error($assigned) && $assigned) {
+                    $terms[$taxonomy_name] = $assigned;
+                }
+            }
+            $sample_listings[] = array(
+                'post_id' => (int) $sample_post->ID,
+                'title' => get_the_title($sample_post->ID),
+                'myhome_meta_values' => $myhome_meta,
+                'assigned_taxonomy_terms' => $terms,
+            );
+        }
+
         return rest_ensure_response(array(
             'myhome_post_type_registered' => post_type_exists(self::POST_TYPE),
             'registered_taxonomies' => $taxonomies,
             'registered_meta_keys' => get_registered_meta_keys('post', self::POST_TYPE),
             'existing_listing_meta_keys' => $meta_keys,
+            'sample_existing_listings' => $sample_listings,
             'related_option_names_only' => $option_names,
+            'diagnostic_note' => 'Read-only inspection. No posts, terms, metadata or options are changed.',
         ));
+    }
+
+    private function diagnostic_value($value, $depth = 0) {
+        if ($depth > 3) {
+            return '[nested value omitted]';
+        }
+        if (is_null($value) || is_bool($value) || is_int($value) || is_float($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            return mb_substr(wp_strip_all_tags($value), 0, 500);
+        }
+        if (is_array($value)) {
+            $clean = array();
+            $count = 0;
+            foreach ($value as $key => $item) {
+                if ($count++ >= 30) {
+                    $clean['_truncated'] = true;
+                    break;
+                }
+                $clean[is_scalar($key) ? (string) $key : 'item'] = $this->diagnostic_value($item, $depth + 1);
+            }
+            return $clean;
+        }
+        return '[value omitted]';
     }
 
     public function register_routes() {
