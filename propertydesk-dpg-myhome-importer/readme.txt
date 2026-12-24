@@ -3,7 +3,7 @@ Contributors: propertydesk
 Tags: dpg, myhome, real-estate, property-import
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 0.6.2
+Stable tag: 0.6.3
 License: GPLv2 or later
 
 Imports DPG property listings into MyHome listing posts. Includes agent catalogue crawling, reference-based updates, structured source metadata, taxonomy assignment and native MyHome image galleries.
