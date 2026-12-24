@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.4.0
+ * Version: 0.5.0
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.4.0';
+    const VERSION = '0.5.0';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -458,10 +458,33 @@ final class DPG_MyHome_Importer {
             update_post_meta($post_id, 'myhome_153_lng', (string) $data['longitude']);
         }
 
-        // Numeric fields such as bedrooms, bathrooms, garages and area are
-        // retained in _pd_dpg_fields until their exact site-specific MyHome
-        // Custom Fields labels are confirmed. Writing guessed IDs would make
-        // the front-end display incorrect attributes.
+        // Screenshot of the site's Add New Listing form plus the existing
+        // listing values identifies these numeric field IDs:
+        // Bedrooms=15544 (sample value 4), Property Size=340 (sample value 123),
+        // Year Built=9733 (sample value 2003).
+        $numeric_map = array(
+            'bedrooms' => 'myhome_15544',
+            'property_size' => 'myhome_340',
+            'year_built' => 'myhome_9733',
+        );
+        $property_size = $data['property_size'] ?? $data['land_size'] ?? '';
+        $numeric_values = array(
+            'bedrooms' => $data['bedrooms'] ?? '',
+            'property_size' => $property_size,
+            'year_built' => $data['year_built'] ?? '',
+        );
+        foreach ($numeric_map as $field => $meta_key) {
+            $value = $this->numeric_value($numeric_values[$field]);
+            if ('' !== $value) {
+                update_post_meta($post_id, $meta_key, $value);
+            }
+        }
+
+        // Bathroom and Vehicle Spaces IDs remain intentionally unmapped:
+        // the sample record stores 3 under both candidate IDs 5462 and 5463,
+        // so the values alone cannot distinguish those fields.
+        update_post_meta($post_id, '_pd_dpg_year_built', sanitize_text_field((string) ($data['year_built'] ?? '')));
+        update_post_meta($post_id, '_pd_dpg_property_size', sanitize_text_field((string) $property_size));
         update_post_meta($post_id, '_dpg_source_payload', $this->normalise_payload($data));
     }
 
