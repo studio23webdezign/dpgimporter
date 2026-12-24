@@ -1,0 +1,374 @@
+<?php
+/**
+ * Plugin Name: DPG MyHome Importer
+ * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
+ * Version: 0.1.0
+ * Author: PropertyDesk
+ * License: GPL-2.0-or-later
+ * Text Domain: dpg-myhome-importer
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class DPG_MyHome_Importer {
+    const VERSION = '0.1.0';
+    const POST_TYPE = 'myhome_listing';
+    const META_REFERENCE = '_dpg_listing_reference';
+    const META_SOURCE_URL = '_dpg_source_url';
+    const REST_NAMESPACE = 'dpg-myhome/v1';
+
+    private static $instance = null;
+
+    public static function instance() {
+        if (null === self::$instance) {
+            self::$instance = new self();
+        }
+        return self::$instance;
+    }
+
+    private function __construct() {
+        add_action('admin_menu', array($this, 'admin_menu'));
+        add_action('rest_api_init', array($this, 'register_routes'));
+        add_action('admin_enqueue_scripts', array($this, 'admin_assets'));
+    }
+
+    public function admin_menu() {
+        add_menu_page(
+            __('DPG Importer', 'dpg-myhome-importer'),
+            __('DPG Importer', 'dpg-myhome-importer'),
+            'manage_options',
+            'dpg-myhome-importer',
+            array($this, 'render_admin'),
+            'dashicons-admin-home',
+            58
+        );
+    }
+
+    public function admin_assets($hook) {
+        if ('toplevel_page_dpg-myhome-importer' !== $hook) {
+            return;
+        }
+        wp_enqueue_script('jquery');
+        wp_register_style('dpg-myhome-admin', false, array(), self::VERSION);
+        wp_enqueue_style('dpg-myhome-admin');
+        wp_add_inline_style('dpg-myhome-admin', '.dpg-wrap{max-width:1050px}.dpg-wrap textarea{width:100%;min-height:320px;font-family:monospace}.dpg-result{white-space:pre-wrap;background:#fff;border:1px solid #ccd0d4;padding:12px;max-height:360px;overflow:auto}.dpg-help{color:#646970}');
+    }
+
+    public function render_admin() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+        ?>
+        <div class="wrap dpg-wrap">
+            <h1><?php esc_html_e('DPG MyHome Importer', 'dpg-myhome-importer'); ?></h1>
+            <p><?php esc_html_e('Paste a JSON object containing a listings array. Existing listings are matched by DPG reference and updated; no listings are deleted.', 'dpg-myhome-importer'); ?></p>
+            <p class="dpg-help"><?php esc_html_e('Images are downloaded into the WordPress Media Library and attached to the listing gallery. Keep the original DPG image URLs in the images array.', 'dpg-myhome-importer'); ?></p>
+            <textarea id="dpg-import-json" spellcheck="false" placeholder='{"listings":[{"reference":"515695","title":"123Ha Farm For Sale in Levubu","url":"https://www.dpgprop.co.za/results/agricultural/for-sale/louis-trichardt/levubu/farm/515695/","description":"Full original description...","images":["https://example.com/image.jpg"]}]}'></textarea>
+            <p><button type="button" class="button button-primary" id="dpg-import-run"><?php esc_html_e('Import listings', 'dpg-myhome-importer'); ?></button></p>
+            <div id="dpg-import-result" class="dpg-result" aria-live="polite" hidden></div>
+            <script>
+            jQuery(function($){
+                $('#dpg-import-run').on('click', function(){
+                    var button = $(this), output = $('#dpg-import-result'), raw = $('#dpg-import-json').val();
+                    var payload;
+                    try { payload = JSON.parse(raw); } catch(e) { output.prop('hidden', false).text('Invalid JSON: ' + e.message); return; }
+                    button.prop('disabled', true).text('Importing…');
+                    $.ajax({
+                        url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/import')); ?>,
+                        method: 'POST',
+                        contentType: 'application/json',
+                        data: JSON.stringify(payload),
+                        beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
+                    }).done(function(response){ output.prop('hidden', false).text(JSON.stringify(response, null, 2)); })
+                      .fail(function(xhr){ output.prop('hidden', false).text(xhr.responseText || 'Import failed.'); })
+                      .always(function(){ button.prop('disabled', false).text('Import listings'); });
+                });
+            });
+            </script>
+        </div>
+        <?php
+    }
+
+    public function register_routes() {
+        register_rest_route(self::REST_NAMESPACE, '/import', array(
+            'methods' => WP_REST_Server::CREATABLE,
+            'callback' => array($this, 'rest_import'),
+            'permission_callback' => function() {
+                return current_user_can('manage_options');
+            },
+            'args' => array(
+                'listings' => array('required' => true, 'type' => 'array'),
+            ),
+        ));
+    }
+
+    public function rest_import(WP_REST_Request $request) {
+        $payload = $request->get_json_params();
+        if (!is_array($payload) || empty($payload['listings']) || !is_array($payload['listings'])) {
+            return new WP_Error('dpg_invalid_payload', __('Expected a JSON object with a non-empty listings array.', 'dpg-myhome-importer'), array('status' => 400));
+        }
+
+        $results = array();
+        foreach ($payload['listings'] as $index => $listing) {
+            if (!is_array($listing)) {
+                $results[] = array('index' => $index, 'status' => 'error', 'message' => 'Listing must be an object.');
+                continue;
+            }
+            try {
+                $results[] = $this->import_listing($listing);
+            } catch (Throwable $error) {
+                $results[] = array('index' => $index, 'status' => 'error', 'message' => $error->getMessage());
+            }
+        }
+
+        return rest_ensure_response(array(
+            'success' => true,
+            'processed' => count($results),
+            'results' => $results,
+        ));
+    }
+
+    private function import_listing(array $data) {
+        $reference = $this->clean_text($data['reference'] ?? $data['listing_id'] ?? '');
+        $url = esc_url_raw($data['url'] ?? $data['original_url'] ?? '');
+        $title = sanitize_text_field($data['title'] ?? '');
+
+        if (!$reference && $url && preg_match('~/([0-9]+)/?$~', $url, $match)) {
+            $reference = $match[1];
+        }
+        if (!$title) {
+            throw new RuntimeException('Listing title is required.');
+        }
+        if (!$reference) {
+            throw new RuntimeException('A DPG listing reference or listing URL ending in its numeric ID is required.');
+        }
+
+        $existing = get_posts(array(
+            'post_type' => self::POST_TYPE,
+            'post_status' => array('publish', 'draft', 'pending', 'private'),
+            'numberposts' => 1,
+            'fields' => 'ids',
+            'meta_key' => self::META_REFERENCE,
+            'meta_value' => $reference,
+        ));
+        $post_id = $existing ? (int) $existing[0] : 0;
+
+        $description = $this->build_description($data);
+        $postarr = array(
+            'post_type' => self::POST_TYPE,
+            'post_title' => $title,
+            'post_content' => $description,
+            'post_status' => 'publish',
+        );
+        if ($post_id) {
+            $postarr['ID'] = $post_id;
+            $saved_id = wp_update_post(wp_slash($postarr), true);
+        } else {
+            $saved_id = wp_insert_post(wp_slash($postarr), true);
+        }
+        if (is_wp_error($saved_id)) {
+            throw new RuntimeException($saved_id->get_error_message());
+        }
+        $post_id = (int) $saved_id;
+
+        update_post_meta($post_id, self::META_REFERENCE, $reference);
+        update_post_meta($post_id, self::META_SOURCE_URL, $url);
+        update_post_meta($post_id, '_dpg_imported_at', current_time('mysql'));
+
+        $this->map_fields($post_id, $data);
+        $images = $this->import_images($post_id, $data['images'] ?? array());
+
+        return array(
+            'status' => 'success',
+            'action' => $existing ? 'updated' : 'created',
+            'post_id' => $post_id,
+            'reference' => $reference,
+            'title' => get_the_title($post_id),
+            'images_imported' => $images,
+            'url' => get_permalink($post_id),
+        );
+    }
+
+    private function build_description(array $data) {
+        $description = isset($data['description']) ? trim(wp_kses_post((string) $data['description'])) : '';
+        $features = $this->normalise_list($data['features'] ?? array());
+        if ($features && false === stripos(wp_strip_all_tags($description), 'features')) {
+            $description .= "\n\n<h3>Features</h3><ul>";
+            foreach ($features as $feature) {
+                $description .= '<li>' . esc_html($feature) . '</li>';
+            }
+            $description .= '</ul>';
+        }
+        return $description;
+    }
+
+    private function map_fields($post_id, array $data) {
+        // MyHome identifiers are centralized here for easy adjustment after theme-source verification.
+        $meta_map = array(
+            'bedrooms' => 'myhome_5463',
+            'bathrooms' => 'myhome_5462',
+            'price' => 'myhome_130_myhome_13',
+            'rental_price' => 'myhome_5974_myhome_13',
+            'land_size' => 'myhome_340',
+            'address' => 'myhome_153_address',
+            'latitude' => 'myhome_153_lat',
+            'longitude' => 'myhome_153_lng',
+            'garages' => 'myhome_15544',
+        );
+
+        foreach ($meta_map as $field => $meta_key) {
+            if (!array_key_exists($field, $data) || '' === (string) $data[$field] || null === $data[$field]) {
+                continue;
+            }
+            if (in_array($field, array('latitude', 'longitude'), true) && !is_numeric($data[$field])) {
+                continue;
+            }
+            update_post_meta($post_id, $meta_key, sanitize_text_field((string) $data[$field]));
+        }
+
+        $additional = array(
+            'offer_type' => '_dpg_offer_type',
+            'property_type' => '_dpg_property_type',
+            'city' => '_dpg_city',
+            'suburb' => '_dpg_suburb',
+            'province' => '_dpg_province',
+            'floor_size' => '_dpg_floor_size',
+            'agent' => '_dpg_agent',
+            'features' => '_dpg_features',
+            'original_image_urls' => '_dpg_original_image_urls',
+        );
+        foreach ($additional as $field => $meta_key) {
+            if (array_key_exists($field, $data)) {
+                update_post_meta($post_id, $meta_key, is_array($data[$field]) ? wp_json_encode($data[$field]) : sanitize_text_field((string) $data[$field]));
+            }
+        }
+
+        // Also retain a complete normalized source record for future remapping.
+        update_post_meta($post_id, '_dpg_source_payload', wp_json_encode($this->normalise_payload($data)));
+    }
+
+    private function import_images($post_id, $images) {
+        $images = $this->normalise_list($images);
+        if (!$images) {
+            return 0;
+        }
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+
+        $attachment_ids = get_post_meta($post_id, '_dpg_gallery_attachment_ids', true);
+        $attachment_ids = is_array($attachment_ids) ? array_map('intval', $attachment_ids) : array();
+        $known_urls = get_post_meta($post_id, '_dpg_gallery_source_urls', true);
+        $known_urls = is_array($known_urls) ? $known_urls : array();
+        $imported = 0;
+
+        foreach (array_values(array_unique($images)) as $image_url) {
+            $image_url = esc_url_raw($image_url);
+            if (!$image_url || !wp_http_validate_url($image_url) || in_array($image_url, $known_urls, true)) {
+                continue;
+            }
+            $response = wp_safe_remote_get($image_url, array('timeout' => 25, 'redirection' => 5));
+            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {
+                continue;
+            }
+            $body = wp_remote_retrieve_body($response);
+            $content_type = (string) wp_remote_retrieve_header($response, 'content-type');
+            if (!$body || 0 !== strpos($content_type, 'image/')) {
+                continue;
+            }
+            $filename = $this->filename_from_url($image_url, $content_type);
+            $upload = wp_upload_bits($filename, null, $body);
+            if (!empty($upload['error'])) {
+                continue;
+            }
+            $filetype = wp_check_filetype($upload['file'], null);
+            if (empty($filetype['type']) || false === strpos($filetype['type'], 'image/')) {
+                @unlink($upload['file']);
+                continue;
+            }
+            $attachment = array(
+                'post_mime_type' => $filetype['type'],
+                'post_title' => sanitize_text_field(pathinfo($filename, PATHINFO_FILENAME)),
+                'post_content' => '',
+                'post_status' => 'inherit',
+                'post_parent' => $post_id,
+            );
+            $attachment_id = wp_insert_attachment($attachment, $upload['file'], $post_id, true);
+            if (is_wp_error($attachment_id)) {
+                @unlink($upload['file']);
+                continue;
+            }
+            $metadata = wp_generate_attachment_metadata($attachment_id, $upload['file']);
+            if (is_array($metadata)) {
+                wp_update_attachment_metadata($attachment_id, $metadata);
+            }
+            $attachment_ids[] = (int) $attachment_id;
+            $known_urls[] = $image_url;
+            $imported++;
+        }
+
+        $attachment_ids = array_values(array_unique(array_filter($attachment_ids)));
+        update_post_meta($post_id, '_dpg_gallery_attachment_ids', $attachment_ids);
+        update_post_meta($post_id, '_dpg_gallery_source_urls', array_values(array_unique($known_urls)));
+
+        if ($attachment_ids) {
+            // Keep WordPress featured image and MyHome-compatible gallery metadata in sync.
+            if (!has_post_thumbnail($post_id)) {
+                set_post_thumbnail($post_id, $attachment_ids[0]);
+            }
+            update_post_meta($post_id, 'myhome_344', $attachment_ids);
+            update_post_meta($post_id, 'myhome_145', $attachment_ids);
+        }
+        return $imported;
+    }
+
+    private function normalise_payload(array $data) {
+        $clean = array();
+        foreach ($data as $key => $value) {
+            if (is_scalar($value) || null === $value) {
+                $clean[sanitize_key($key)] = is_string($value) ? sanitize_text_field($value) : $value;
+            } elseif (is_array($value)) {
+                $clean[sanitize_key($key)] = $value;
+            }
+        }
+        return $clean;
+    }
+
+    private function normalise_list($value) {
+        if (is_string($value)) {
+            $value = preg_split('/[\r\n,;]+/', $value);
+        }
+        if (!is_array($value)) {
+            return array();
+        }
+        $items = array();
+        foreach ($value as $item) {
+            if (is_scalar($item)) {
+                $item = trim((string) $item);
+                if ('' !== $item) {
+                    $items[] = $item;
+                }
+            }
+        }
+        return array_values(array_unique($items));
+    }
+
+    private function clean_text($value) {
+        return sanitize_text_field((string) $value);
+    }
+
+    private function filename_from_url($url, $content_type) {
+        $path = (string) wp_parse_url($url, PHP_URL_PATH);
+        $name = sanitize_file_name(basename($path));
+        if (!$name || false === strpos($name, '.')) {
+            $extensions = array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif');
+            $ext = isset($extensions[strtolower(trim(explode(';', $content_type)[0]))]) ? $extensions[strtolower(trim(explode(';', $content_type)[0]))] : 'jpg';
+            $name = 'dpg-image-' . substr(md5($url), 0, 12) . '.' . $ext;
+        }
+        return $name;
+    }
+}
+
+DPG_MyHome_Importer::instance();
