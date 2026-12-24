@@ -12,6 +12,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/includes/class-dpg-catalogue.php';
+
 final class DPG_MyHome_Importer {
     const VERSION = '0.1.0';
     const POST_TYPE = 'myhome_listing';
@@ -64,13 +66,36 @@ final class DPG_MyHome_Importer {
         <div class="wrap dpg-wrap">
             <h1><?php esc_html_e('DPG MyHome Importer', 'dpg-myhome-importer'); ?></h1>
             <p><?php esc_html_e('Paste a JSON object containing a listings array. Existing listings are matched by DPG reference and updated; no listings are deleted.', 'dpg-myhome-importer'); ?></p>
-            <p class="dpg-help"><?php esc_html_e('Images are downloaded into the WordPress Media Library and attached to the listing gallery. Keep the original DPG image URLs in the images array.', 'dpg-myhome-importer'); ?></p>
+            <p class="dpg-help"><?php esc_html_e('Images are downloaded into the WordPress Media Library and attached to the MyHome gallery. Matching DPG references are updated; nothing is deleted.', 'dpg-myhome-importer'); ?></p>
+            <h2><?php esc_html_e('Import DPG agent catalogue', 'dpg-myhome-importer'); ?></h2>
+            <p><?php esc_html_e('Fetch every page for agent 18431, visit each property page and import its details and gallery.', 'dpg-myhome-importer'); ?></p>
+            <p><button type="button" class="button" id="dpg-catalogue-preview">Preview catalogue (no import)</button>
+            <button type="button" class="button button-primary" id="dpg-catalogue-import">Import all DPG listings</button></p>
+            <div id="dpg-catalogue-result" class="dpg-result" aria-live="polite" hidden></div>
+            <hr><h2><?php esc_html_e('Manual JSON import', 'dpg-myhome-importer'); ?></h2>
             <textarea id="dpg-import-json" spellcheck="false" placeholder='{"listings":[{"reference":"515695","title":"123Ha Farm For Sale in Levubu","url":"https://www.dpgprop.co.za/results/agricultural/for-sale/louis-trichardt/levubu/farm/515695/","description":"Full original description...","images":["https://example.com/image.jpg"]}]}'></textarea>
             <p><button type="button" class="button button-primary" id="dpg-import-run"><?php esc_html_e('Import listings', 'dpg-myhome-importer'); ?></button></p>
             <div id="dpg-import-result" class="dpg-result" aria-live="polite" hidden></div>
             <script>
             jQuery(function($){
-                $('#dpg-import-run').on('click', function(){
+                function runCatalogue(dryRun) {
+                var button = dryRun ? $('#dpg-catalogue-preview') : $('#dpg-catalogue-import');
+                var output = $('#dpg-catalogue-result');
+                button.prop('disabled', true).text(dryRun ? 'Scanning…' : 'Importing catalogue…');
+                $.ajax({
+                    url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/catalogue-sync')); ?>,
+                    method: 'POST', contentType: 'application/json',
+                    data: JSON.stringify({dry_run: dryRun}),
+                    beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
+                }).done(function(response){ output.prop('hidden', false).text(JSON.stringify(response, null, 2)); })
+                  .fail(function(xhr){ output.prop('hidden', false).text(xhr.responseText || 'Catalogue operation failed.'); })
+                  .always(function(){ button.prop('disabled', false).text(dryRun ? 'Preview catalogue (no import)' : 'Import all DPG listings'); });
+            }
+            $('#dpg-catalogue-preview').on('click', function(){ runCatalogue(true); });
+            $('#dpg-catalogue-import').on('click', function(){
+                if (window.confirm('Import or update all listings currently assigned to DPG agent 18431? No listings will be deleted.')) runCatalogue(false);
+            });
+            $('#dpg-import-run').on('click', function(){
                     var button = $(this), output = $('#dpg-import-result'), raw = $('#dpg-import-json').val();
                     var payload;
                     try { payload = JSON.parse(raw); } catch(e) { output.prop('hidden', false).text('Invalid JSON: ' + e.message); return; }
@@ -205,48 +230,49 @@ final class DPG_MyHome_Importer {
     }
 
     private function map_fields($post_id, array $data) {
-        // MyHome identifiers are centralized here for easy adjustment after theme-source verification.
-        $meta_map = array(
-            'bedrooms' => 'myhome_5463',
-            'bathrooms' => 'myhome_5462',
-            'price' => 'myhome_130_myhome_13',
-            'rental_price' => 'myhome_5974_myhome_13',
-            'land_size' => 'myhome_340',
-            'address' => 'myhome_153_address',
-            'latitude' => 'myhome_153_lat',
-            'longitude' => 'myhome_153_lng',
-            'garages' => 'myhome_15544',
-        );
-
-        foreach ($meta_map as $field => $meta_key) {
-            if (!array_key_exists($field, $data) || '' === (string) $data[$field] || null === $data[$field]) {
-                continue;
-            }
-            if (in_array($field, array('latitude', 'longitude'), true) && !is_numeric($data[$field])) {
-                continue;
-            }
-            update_post_meta($post_id, $meta_key, sanitize_text_field((string) $data[$field]));
-        }
-
-        $additional = array(
-            'offer_type' => '_dpg_offer_type',
-            'property_type' => '_dpg_property_type',
-            'city' => '_dpg_city',
-            'suburb' => '_dpg_suburb',
-            'province' => '_dpg_province',
-            'floor_size' => '_dpg_floor_size',
-            'agent' => '_dpg_agent',
-            'features' => '_dpg_features',
-            'original_image_urls' => '_dpg_original_image_urls',
-        );
-        foreach ($additional as $field => $meta_key) {
-            if (array_key_exists($field, $data)) {
-                update_post_meta($post_id, $meta_key, is_array($data[$field]) ? wp_json_encode($data[$field]) : sanitize_text_field((string) $data[$field]));
+        // The WXR export confirms taxonomy names and the gallery key, but not numeric
+        // custom-field IDs. Store source values under stable DPG metadata instead of guessing.
+        $fields = isset($data['fields']) && is_array($data['fields']) ? $data['fields'] : array();
+        foreach (array('bedrooms', 'bathrooms', 'garages', 'floor_size', 'land_size', 'property_type', 'offer_type', 'price', 'city') as $field) {
+            if (isset($data[$field])) {
+                $fields[$field] = $data[$field];
             }
         }
+        update_post_meta($post_id, '_pd_dpg_fields', $fields);
+        update_post_meta($post_id, '_pd_dpg_source_id', sanitize_text_field((string) ($data['reference'] ?? '')));
+        update_post_meta($post_id, '_pd_dpg_source_url', esc_url_raw($data['url'] ?? ''));
+        update_post_meta($post_id, '_pd_dpg_price', sanitize_text_field((string) ($data['price'] ?? '')));
+        update_post_meta($post_id, '_pd_dpg_location', sanitize_text_field((string) ($data['city'] ?? '')));
+        foreach (array('bedrooms', 'bathrooms', 'floor_size', 'land_size') as $field) {
+            if (isset($data[$field]) && '' !== (string) $data[$field]) {
+                $key = ('land_size' === $field) ? '_pd_dpg_erf_size' : '_pd_dpg_' . $field;
+                update_post_meta($post_id, $key, sanitize_text_field((string) $data[$field]));
+            }
+        }
+        update_post_meta($post_id, '_pd_dpg_property_type', sanitize_text_field((string) ($data['property_type'] ?? '')));
+        update_post_meta($post_id, '_pd_dpg_offer_type', sanitize_text_field((string) ($data['offer_type'] ?? '')));
+        update_post_meta($post_id, '_pd_dpg_features', $this->normalise_list($data['features'] ?? array()));
+        update_post_meta($post_id, '_pd_dpg_imported_at', current_time('mysql'));
+        update_post_meta($post_id, '_pd_dpg_original_image_urls', $this->normalise_list($data['images'] ?? array()));
+        $this->set_listing_term($post_id, 'myhome_14', $data['property_type'] ?? '');
+        $offer_slug = (false !== stripos((string) ($data['offer_type'] ?? ''), 'let')) ? 'to-let' : 'for-sale';
+        $this->set_listing_term($post_id, 'myhome_5495', $offer_slug);
+        update_post_meta($post_id, '_dpg_source_payload', $this->normalise_payload($data));
+    }
 
-        // Also retain a complete normalized source record for future remapping.
-        update_post_meta($post_id, '_dpg_source_payload', wp_json_encode($this->normalise_payload($data)));
+    private function set_listing_term($post_id, $taxonomy, $value) {
+        if (!taxonomy_exists($taxonomy) || '' === trim((string) $value)) return;
+        $slug = sanitize_title((string) $value);
+        $term = get_term_by('slug', $slug, $taxonomy);
+        if (!$term) $term = get_term_by('name', (string) $value, $taxonomy);
+        if (!$term || is_wp_error($term)) {
+            $created = wp_insert_term(ucwords(str_replace('-', ' ', $slug)), $taxonomy, array('slug' => $slug));
+            if (is_wp_error($created)) return;
+            $term_id = (int) $created['term_id'];
+        } else {
+            $term_id = (int) $term->term_id;
+        }
+        wp_set_object_terms($post_id, array($term_id), $taxonomy, false);
     }
 
     private function import_images($post_id, $images) {
@@ -318,7 +344,6 @@ final class DPG_MyHome_Importer {
             if (!has_post_thumbnail($post_id)) {
                 set_post_thumbnail($post_id, $attachment_ids[0]);
             }
-            update_post_meta($post_id, 'myhome_344', $attachment_ids);
             update_post_meta($post_id, 'myhome_145', $attachment_ids);
         }
         return $imported;
