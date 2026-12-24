@@ -392,9 +392,20 @@ final class DPG_MyHome_Importer {
         require_once ABSPATH . 'wp-admin/includes/image.php';
 
         $attachment_ids = get_post_meta($post_id, '_dpg_gallery_attachment_ids', true);
+        if (!is_array($attachment_ids) || !$attachment_ids) {
+            // Reuse galleries already present on this site's MyHome listings.
+            $attachment_ids = get_post_meta($post_id, 'myhome_145', true);
+        }
         $attachment_ids = is_array($attachment_ids) ? array_map('intval', $attachment_ids) : array();
         $known_urls = get_post_meta($post_id, '_dpg_gallery_source_urls', true);
         $known_urls = is_array($known_urls) ? $known_urls : array();
+        if (!$known_urls && $attachment_ids) {
+            foreach ($attachment_ids as $existing_attachment_id) {
+                $source_url = get_post_meta($existing_attachment_id, '_pd_dpg_original_image_url', true);
+                if (!$source_url) $source_url = get_post_meta($existing_attachment_id, '_dpg_original_image_url', true);
+                if ($source_url) $known_urls[] = esc_url_raw($source_url);
+            }
+        }
         $imported = 0;
 
         foreach (array_values(array_unique($images)) as $image_url) {
