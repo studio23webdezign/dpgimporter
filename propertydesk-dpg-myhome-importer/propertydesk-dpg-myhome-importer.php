@@ -69,7 +69,8 @@ final class DPG_MyHome_Importer {
             <p class="dpg-help"><?php esc_html_e('Images are downloaded into the WordPress Media Library and attached to the MyHome gallery. Matching DPG references are updated; nothing is deleted.', 'dpg-myhome-importer'); ?></p>
             <h2><?php esc_html_e('Import DPG agent catalogue', 'dpg-myhome-importer'); ?></h2>
             <p><?php esc_html_e('Fetch every page for agent 18431, visit each property page and import its details and gallery.', 'dpg-myhome-importer'); ?></p>
-            <p><button type="button" class="button" id="dpg-catalogue-preview">Preview catalogue (no import)</button>
+            <p><button type="button" class="button" id="dpg-myhome-inspect">Inspect MyHome configuration</button>
+            <button type="button" class="button" id="dpg-catalogue-preview">Preview catalogue (no import)</button>
             <button type="button" class="button button-primary" id="dpg-catalogue-import">Import all DPG listings</button></p>
             <div id="dpg-catalogue-result" class="dpg-result" aria-live="polite" hidden></div>
             <hr><h2><?php esc_html_e('Manual JSON import', 'dpg-myhome-importer'); ?></h2>
@@ -78,7 +79,18 @@ final class DPG_MyHome_Importer {
             <div id="dpg-import-result" class="dpg-result" aria-live="polite" hidden></div>
             <script>
             jQuery(function($){
-                function runCatalogue(dryRun) {
+                $('#dpg-myhome-inspect').on('click', function(){
+                var button = $(this), output = $('#dpg-catalogue-result');
+                button.prop('disabled', true).text('Inspecting…');
+                $.ajax({
+                    url: <?php echo wp_json_encode(rest_url(self::REST_NAMESPACE . '/myhome-inspect')); ?>,
+                    method: 'GET',
+                    beforeSend: function(xhr){ xhr.setRequestHeader('X-WP-Nonce', <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>); }
+                }).done(function(response){ output.prop('hidden', false).text(JSON.stringify(response, null, 2)); })
+                  .fail(function(xhr){ output.prop('hidden', false).text(xhr.responseText || 'MyHome inspection failed.'); })
+                  .always(function(){ button.prop('disabled', false).text('Inspect MyHome configuration'); });
+            });
+            function runCatalogue(dryRun) {
                 var button = dryRun ? $('#dpg-catalogue-preview') : $('#dpg-catalogue-import');
                 var output = $('#dpg-catalogue-result');
                 button.prop('disabled', true);
@@ -168,7 +180,39 @@ final class DPG_MyHome_Importer {
         <?php
     }
 
+    public function myhome_inspect() {
+        global $wpdb;
+        $meta_keys = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT pm.meta_key FROM {$wpdb->postmeta} pm
+             INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+             WHERE p.post_type = %s AND p.post_status IN ('publish','draft','pending','private','trash')
+             ORDER BY pm.meta_key LIMIT 250",
+            self::POST_TYPE
+        ));
+        $option_names = $wpdb->get_col(
+            "SELECT option_name FROM {$wpdb->options}
+             WHERE option_name LIKE '%myhome%' OR option_name LIKE '%tdf%'
+             ORDER BY option_name LIMIT 100"
+        );
+        $taxonomies = array();
+        foreach (get_object_taxonomies(self::POST_TYPE, 'objects') as $taxonomy) {
+            $taxonomies[] = array('name' => $taxonomy->name, 'label' => $taxonomy->label);
+        }
+        return rest_ensure_response(array(
+            'myhome_post_type_registered' => post_type_exists(self::POST_TYPE),
+            'registered_taxonomies' => $taxonomies,
+            'registered_meta_keys' => get_registered_meta_keys('post', self::POST_TYPE),
+            'existing_listing_meta_keys' => $meta_keys,
+            'related_option_names_only' => $option_names,
+        ));
+    }
+
     public function register_routes() {
+        register_rest_route(self::REST_NAMESPACE, '/myhome-inspect', array(
+            'methods' => WP_REST_Server::READABLE,
+            'callback' => array($this, 'myhome_inspect'),
+            'permission_callback' => function() { return current_user_can('manage_options'); },
+        ));
         register_rest_route(self::REST_NAMESPACE, '/import', array(
             'methods' => WP_REST_Server::CREATABLE,
             'callback' => array($this, 'rest_import'),
