@@ -1,0 +1,55 @@
+name: Inspect MyHome source archive
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/inspect-myhome.yml"
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download MyHome archive
+        run: |
+          curl -fL --retry 3 "https://raw.githubusercontent.com/studio23webdezign/PropertyDesk/main/myhome.zip" -o /tmp/myhome.zip
+          unzip -q /tmp/myhome.zip -d /tmp/myhome
+      - name: Extract listing implementation evidence
+        shell: bash
+        run: |
+          mkdir -p report
+          find /tmp/myhome -type f -name '*.php' | sort > report/php-files.txt
+          grep -RniE --include='*.php' "myhome_listing|register_post_type|register_taxonomy|add_meta_box|register_meta|gallery|_thumbnail_id" /tmp/myhome > report/search-hits.txt || true
+          grep -RniE --include='*.php' "myhome_[0-9]+|myhome_[0-9]+_myhome_[0-9]+" /tmp/myhome > report/meta-keys.txt || true
+          echo "PHP files: $(wc -l < report/php-files.txt)" > report/summary.txt
+          echo "Post type/taxonomy/meta/gallery search hits: $(wc -l < report/search-hits.txt)" >> report/summary.txt
+          echo "MyHome field-key hits: $(wc -l < report/meta-keys.txt)" >> report/summary.txt
+          # Include focused source excerpts around likely registration and gallery handlers.
+          python3 - <<'PY'
+          import pathlib, re
+          root = pathlib.Path('/tmp/myhome')
+          out = pathlib.Path('report/source-excerpts.txt')
+          terms = re.compile(r'myhome_listing|register_post_type|register_taxonomy|myhome_[0-9]+|gallery', re.I)
+          count = 0
+          with out.open('w', encoding='utf-8') as dst:
+              for path in root.rglob('*.php'):
+                  try: lines = path.read_text(errors='ignore').splitlines()
+                  except Exception: continue
+                  matches = [i for i, line in enumerate(lines) if terms.search(line)]
+                  if not matches: continue
+                  dst.write(f"\\n===== {path} =====\\n")
+                  chosen = set()
+                  for i in matches:
+                      chosen.update(range(max(0, i-3), min(len(lines), i+5)))
+                  for i in sorted(chosen):
+                      dst.write(f"{i+1}: {lines[i]}\\n")
+                      count += 1
+                      if count > 25000: break
+                  if count > 25000: break
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: myhome-source-inspection
+          path: report/
+          if-no-files-found: error
