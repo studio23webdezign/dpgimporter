@@ -213,10 +213,7 @@ final class DPG_MyHome_Catalogue {
             return new WP_Error('dpg_title_missing', 'Listing page did not expose a title.');
         }
 
-        $price = '';
-        if (preg_match('/(?:R\\s*[0-9][0-9,]*(?:\\.[0-9]{2})?(?:\\s*pm)?|\\bPOA\\b)/i', $text, $price_match)) {
-            $price = preg_replace('/\\s+/', ' ', trim($price_match[0]));
-        }
+        $price = $this->extract_price($text);
         $bedrooms = $this->labelled_number($text, 'Bedrooms?');
         $bathrooms = $this->labelled_number($text, 'Bathrooms?');
         $garages = $this->labelled_number($text, 'Garages?|Parking');
@@ -250,6 +247,9 @@ final class DPG_MyHome_Catalogue {
             'property_type' => $property_type,
             'offer_type' => $offer_type,
             'price' => $price,
+            'price_numeric' => $this->numeric_price_preview($price),
+            'images_detected' => count($images),
+            'image_formats_detected' => $this->image_formats($images),
             'location' => $location,
             'web_reference' => $web_ref,
         );
@@ -261,6 +261,9 @@ final class DPG_MyHome_Catalogue {
             'title' => $title,
             'description' => $description,
             'price' => $price,
+            'price_numeric' => $this->numeric_price_preview($price),
+            'images_detected' => count($images),
+            'image_formats_detected' => $this->image_formats($images),
             'bedrooms' => $bedrooms,
             'bathrooms' => $bathrooms,
             'garages' => $garages,
@@ -331,15 +334,13 @@ final class DPG_MyHome_Catalogue {
     }
 
     private function extract_images(DOMXPath $xpath) {
-        $urls = array();
+        $best = array();
         $nodes = $xpath->query('//img | //source | //a[@href]');
         foreach ($nodes as $node) {
             $candidates = array();
             foreach (array('src', 'data-src', 'data-lazy-src', 'data-original', 'href', 'srcset', 'data-srcset') as $attr) {
                 $value = trim($node->getAttribute($attr));
-                if (!$value) {
-                    continue;
-                }
+                if (!$value) continue;
                 if (false !== strpos($attr, 'srcset')) {
                     foreach (explode(',', $value) as $candidate) {
                         $candidates[] = trim(preg_replace('/\\s+[0-9.]+[wx]$/', '', trim($candidate)));
@@ -348,6 +349,7 @@ final class DPG_MyHome_Catalogue {
                     $candidates[] = $value;
                 }
             }
+
             $alt = strtolower($node->getAttribute('alt'));
             foreach ($candidates as $candidate) {
                 $candidate = html_entity_decode($candidate, ENT_QUOTES, 'UTF-8');
@@ -356,18 +358,80 @@ final class DPG_MyHome_Catalogue {
                 } elseif (0 === strpos($candidate, '/')) {
                     $candidate = 'https://www.dpgprop.co.za' . $candidate;
                 }
-                if (!preg_match('~^https://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/~i', $candidate)) {
-                    continue;
-                }
-                if (preg_match('~/(?:agents?|maps?|logos?|offices?)/~i', $candidate) || preg_match('/agent|map|logo/i', $alt)) {
-                    continue;
-                }
-                if (preg_match('/\\.(?:jpg|jpeg|png|webp|avif)(?:\\?|$)/i', $candidate)) {
-                    $urls[] = esc_url_raw($candidate);
+                if (!preg_match('~^https://d21tw07c6rnmp0\\.cloudfront\\.net/media/uploads/~i', $candidate)) continue;
+                if (preg_match('~/(?:agents?|maps?|logos?|offices?)/~i', $candidate) || preg_match('/agent|map|logo/i', $alt)) continue;
+                if (!preg_match('/\\.(?:jpg|jpeg|png|webp|avif|gif)(?:\\?|$)/i', $candidate)) continue;
+
+                $key = $this->image_asset_key($candidate);
+                $rank = $this->image_variant_rank($candidate);
+                if (!isset($best[$key]) || $rank > $best[$key]['rank']) {
+                    $best[$key] = array('url' => esc_url_raw($candidate), 'rank' => $rank);
                 }
             }
         }
-        return array_values(array_unique(array_filter($urls)));
+
+        $urls = array();
+        foreach ($best as $item) {
+            if (!empty($item['url'])) $urls[] = $item['url'];
+        }
+        return array_values(array_unique($urls));
+    }
+
+    private function image_asset_key($url) {
+        $path = (string) wp_parse_url($url, PHP_URL_PATH);
+        $directory = dirname($path);
+        $filename = basename($path);
+        $filename = preg_replace('/_t_w_[0-9]+_h_[0-9]+(?=\\.(?:jpg|jpeg|png|webp|avif|gif)$)/i', '', $filename);
+        $filename = preg_replace('/\\.(?:jpg|jpeg|png|webp|avif|gif)$/i', '', $filename);
+        return strtolower($directory . '/' . $filename);
+    }
+
+    private function image_variant_rank($url) {
+        $path = (string) wp_parse_url($url, PHP_URL_PATH);
+        $width = 0;
+        $height = 0;
+        if (preg_match('/_t_w_([0-9]+)_h_([0-9]+)/i', $path, $match)) {
+            $width = (int) $match[1];
+            $height = (int) $match[2];
+        } else {
+            // Untransformed source files are preferred over known thumbnails.
+            $width = 10000;
+            $height = 10000;
+        }
+        $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+        $format_preference = array('jpg' => 5, 'jpeg' => 5, 'png' => 4, 'webp' => 3, 'avif' => 2, 'gif' => 1);
+        return ($width * $height * 10) + ($format_preference[$extension] ?? 0);
+    }
+
+    private function extract_price($text) {
+        // Asking price appears above the finance section on DPG detail pages.
+        // Limiting the search to text before Monthly Bond Repayment prevents a
+        // repayment amount from being mistaken for the property's asking price.
+        $price_context = $text;
+        $finance_position = stripos($text, 'Monthly Bond Repayment');
+        if (false !== $finance_position) {
+            $price_context = substr($text, 0, $finance_position);
+        }
+        if (preg_match('/(?:R\\s*[0-9]+(?:(?:,|\\s)[0-9]{3})*(?:\\.[0-9]{2})?(?:\\s*pm)?|\\bPOA\\b)/i', $price_context, $match)) {
+            return preg_replace('/\\s+/', ' ', trim($match[0]));
+        }
+        return '';
+    }
+
+    private function numeric_price_preview($price) {
+        $price = trim((string) $price);
+        if ('' === $price || preg_match('/\\bPOA\\b/i', $price)) return '';
+        $numeric = preg_replace('/[^0-9.]/', '', str_replace(',', '', $price));
+        return is_numeric($numeric) ? number_format((float) $numeric, 2, '.', '') : '';
+    }
+
+    private function image_formats($images) {
+        $formats = array();
+        foreach ((array) $images as $url) {
+            $extension = strtolower(pathinfo((string) wp_parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
+            if ($extension) $formats[$extension] = true;
+        }
+        return array_keys($formats);
     }
 
     private function property_type($title, $url) {
