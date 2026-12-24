@@ -1,0 +1,23 @@
+name: Build plugin package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate PHP
+        run: php -l propertydesk-dpg-myhome-importer/propertydesk-dpg-myhome-importer.php
+      - name: Create installable ZIP
+        run: |
+          cd propertydesk-dpg-myhome-importer
+          zip -r ../dpg-myhome-importer.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dpg-myhome-importer
+          path: dpg-myhome-importer.zip
+          if-no-files-found: error
