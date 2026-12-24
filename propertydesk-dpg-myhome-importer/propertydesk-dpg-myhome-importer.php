@@ -253,7 +253,7 @@ final class DPG_MyHome_Importer {
             return $value;
         }
         if (is_string($value)) {
-            return mb_substr(wp_strip_all_tags($value), 0, 500);
+            return substr(wp_strip_all_tags($value), 0, 500);
         }
         if (is_array($value)) {
             $clean = array();
