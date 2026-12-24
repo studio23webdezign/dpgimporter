@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DPG MyHome Importer
  * Description: Imports DPG property listings into MyHome listing posts, including structured fields and image galleries.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Author: PropertyDesk
  * License: GPL-2.0-or-later
  * Text Domain: dpg-myhome-importer
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 require_once __DIR__ . '/includes/class-dpg-catalogue.php';
 
 final class DPG_MyHome_Importer {
-    const VERSION = '0.1.0';
+    const VERSION = '0.2.0';
     const POST_TYPE = 'myhome_listing';
     const META_REFERENCE = '_dpg_listing_reference';
     const META_SOURCE_URL = '_dpg_source_url';
@@ -172,12 +172,23 @@ final class DPG_MyHome_Importer {
 
         $existing = get_posts(array(
             'post_type' => self::POST_TYPE,
-            'post_status' => array('publish', 'draft', 'pending', 'private'),
+            'post_status' => array('publish', 'draft', 'pending', 'private', 'trash'),
             'numberposts' => 1,
             'fields' => 'ids',
             'meta_key' => self::META_REFERENCE,
             'meta_value' => $reference,
         ));
+        if (!$existing) {
+            $legacy = get_posts(array(
+                'post_type' => self::POST_TYPE,
+                'post_status' => array('publish', 'draft', 'pending', 'private', 'trash'),
+                'numberposts' => 1,
+                'fields' => 'ids',
+                'meta_key' => '_pd_dpg_source_id',
+                'meta_value' => $reference,
+            ));
+            $existing = $legacy;
+        }
         $post_id = $existing ? (int) $existing[0] : 0;
 
         $description = $this->build_description($data);
@@ -226,7 +237,7 @@ final class DPG_MyHome_Importer {
             }
             $description .= '</ul>';
         }
-        return $description;
+        return (false !== strpos($description, '<')) ? $description : wpautop(esc_html($description));
     }
 
     private function map_fields($post_id, array $data) {
