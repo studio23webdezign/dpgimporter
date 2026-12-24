@@ -2,43 +2,43 @@
 
 ## Confirmed on northernrealityestate.co.za
 
-The live read-only diagnostic for the existing listing "123Ha Farm For Sale in Levubu" confirms these exact site structures:
+The live read-only diagnostic and supplied Add New Listing screenshots confirm these MyHome structures:
 
 | Purpose | Key | Evidence |
 |---|---|---|
-| Listing post type | `myhome_listing` | Diagnostic confirms post type is registered |
-| Offer type | `myhome_5495` | Registered taxonomy label: Offer Type |
-| Property type | `myhome_14` | Registered taxonomy label: Property Type |
-| Region | `myhome_9508` | Registered taxonomy label: Region |
-| Subregion | `myhome_15545` | Registered taxonomy label: Subregion |
-| Features | `myhome_4661` | Registered taxonomy label: Features |
-| Price numeric value | `myhome_130_myhome_13` | Existing listing value is `28500000.00`; MyHome REST examples expose the parent Price field as `myhome_130` |
-| Location address | `myhome_153_address` | Existing listing address value |
-| Location latitude | `myhome_153_lat` | Existing listing coordinate value |
-| Location longitude | `myhome_153_lng` | Existing listing coordinate value |
+| Listing post type | `myhome_listing` | Diagnostic confirms it is registered |
+| Offer Type | `myhome_5495` | Registered taxonomy label |
+| Property Type | `myhome_14` | Registered taxonomy label |
+| Region | `myhome_9508` | Registered taxonomy label |
+| Subregion | `myhome_15545` | Registered taxonomy label |
+| Features | `myhome_4661` | Registered taxonomy label |
+| Price | `myhome_130_myhome_13` | Existing listing stores `28500000.00`; live field is Price |
+| Bedrooms | `myhome_15544` | Existing sample value `4`, matching DPG's four-bedroom listing |
+| Property Size | `myhome_340` | Existing sample value `123`, matching DPG's 123 Ha land size |
+| Year Built | `myhome_9733` | Existing sample value `2003`; importer writes only when source exposes a year |
+| Location address | `myhome_153_address` | Existing listing value |
+| Location latitude | `myhome_153_lat` | Existing listing coordinate |
+| Location longitude | `myhome_153_lng` | Existing listing coordinate |
 | Gallery | `myhome_145` | Existing listing contains six WordPress attachment IDs |
 | Featured image | `_thumbnail_id` | Standard WordPress featured image metadata |
 
-The importer writes the verified Price, location address, taxonomy and gallery structures. DPG city/suburb values are parsed separately from the detail URL and mapped to Region/Subregion. Coordinates are written only when explicitly supplied; the importer does not guess map pins.
+The plugin now writes the verified numeric values for Bedrooms and Property Size, plus Year Built only when DPG supplies a year. The importer splits DPG city/suburb from the property URL and assigns Region/Subregion terms. It writes a location address but never guesses coordinates.
 
-## Site-specific numeric fields still awaiting labels
+## Two numeric fields still need their IDs verified
 
-The sample listing shows values under these additional keys:
+The Add New Listing screenshot shows the labels **Bathrooms** and **Vehicle Spaces**. The existing listing record has two candidate values, both equal to `3`, under `myhome_5462` and `myhome_5463`. Since the sample values are identical, it is not possible to determine which key belongs to which label from the current evidence.
 
-| Key | Sample value | Current handling |
-|---|---:|---|
-| `myhome_15544` | `4` | Not written until the field label is confirmed |
-| `myhome_5462` | `3` | Not written until the field label is confirmed |
-| `myhome_5463` | `3` | Not written until the field label is confirmed |
-| `myhome_340` | `123` | Not written until the field label/unit is confirmed |
-| `myhome_9733` | `2003` | Not written until the field label is confirmed |
-| `myhome_9694` | empty | Not written |
+The importer intentionally does not write those two fields yet. It continues retaining DPG values for Bathrooms and Vehicle Spaces in `_pd_dpg_fields` and `_dpg_source_payload`.
 
-The DPG values for bedrooms, bathrooms, garages, land size and floor size remain preserved in `_pd_dpg_fields` and `_dpg_source_payload` until the actual field labels are confirmed. This avoids displaying a correct source value under the wrong MyHome heading.
+To verify the IDs, open **MyHome Panel → Custom Fields** and use the Edit action for Bathrooms and Vehicle Spaces. The edit-page URL or field details can reveal which internal field ID each label uses. MyHome's support guide confirms these fields are configured from the Custom Fields panel and each field can be edited individually. See: https://support.myhometheme.net/support/solutions/articles/101000374065-how-to-add-new-property-field-and-configure-it-
 
-## Source fields retained
+## Size units
 
-The importer retains the original source data under:
+The example's Property Size value of `123` aligns with the DPG land size of `123 Ha`. Confirm the configured unit on the Property Size field before importing all properties, because DPG land sizes can be expressed in hectares or square metres. Original values and units remain retained in DPG source metadata.
+
+## Source data and galleries
+
+The importer retains the original DPG fields under:
 
 - `_pd_dpg_source_id`
 - `_pd_dpg_source_url`
@@ -51,8 +51,4 @@ The importer retains the original source data under:
 - `_pd_dpg_erf_size`
 - `_pd_dpg_imported_at`
 
-It also stores a normalized source payload and original image URLs for future remapping.
-
-## Mapping constraint
-
-The supplied `myhome.zip` is the parent theme, not the companion MyHome core plugin that defines the custom-field labels and storage configuration. The live diagnostic reports the field keys and values but does not report their labels or units. Do not guess the meanings of the remaining numeric keys.
+It also stores a normalized source payload and original image URLs. The gallery is stored as an array of WordPress attachment IDs under `myhome_145`, with the first image used as the featured image.
