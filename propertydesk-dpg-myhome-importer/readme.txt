@@ -22,7 +22,7 @@ The catalogue source is https://www.dpgprop.co.za/results/agent/18431/.
 The crawler follows paginated catalogue results and fetches each property page. Numeric DPG listing IDs are used for deduplication. Five listings are processed per request to reduce timeout risk. The plugin does not delete listings.
 
 == MyHome integration ==
-The supplied MyHome WordPress export confirms:
+The site's live diagnostics and Add New Listing screenshots confirm these structures (some numeric ID matches are provisional pending the remaining checks):
 - Listing post type: myhome_listing
 - Property type taxonomy: myhome_14
 - Offer type taxonomy: myhome_5495
@@ -31,7 +31,7 @@ The supplied MyHome WordPress export confirms:
 - Features taxonomy: myhome_4661
 - Price numeric meta key: myhome_130_myhome_13
 - Bedrooms: myhome_15544
-- Property Size: myhome_340
+- Property Size candidate: myhome_340 (not written until Ha/m² unit is confirmed)
 - Year Built: myhome_9733 (only when DPG provides a year)
 - Location meta keys: myhome_153_address, myhome_153_lat, myhome_153_lng
 - Listing gallery meta key: myhome_145 (attachment ID array)
