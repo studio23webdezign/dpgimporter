@@ -1,0 +1,25 @@
+name: Retrieve MyHome source for local inspection
+
+on:
+  workflow_dispatch:
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and unpack source
+        run: |
+          curl -fL --retry 3 "https://raw.githubusercontent.com/studio23webdezign/PropertyDesk/main/myhome.zip" -o myhome.zip
+          unzip -q myhome.zip -d myhome
+      - name: Package inspection copy
+        run: |
+          mkdir -p inspection
+          cp myhome.zip inspection/
+          find myhome -type f -name '*.php' | sort > inspection/php-files.txt
+          grep -RniE --include='*.php' "getImages\(|getGallery\(|get_gallery\(|getImages|gallery" myhome > inspection/gallery-implementation.txt || true
+          grep -RniE --include='*.php' "register_post_type|register_taxonomy|register_meta|add_meta_box|meta_key|myhome_[0-9]+" myhome > inspection/field-registration.txt || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: myhome-theme-source-inspection
+          path: inspection/
+          if-no-files-found: error
