@@ -518,7 +518,7 @@ final class DPG_MyHome_Importer {
         if ('' === $value || !is_numeric($value)) {
             return '';
         }
-        return number_format((float) $value, 2, '.', '');
+        return (string) (0 + $value);
     }
 
     private function set_listing_term($post_id, $taxonomy, $value) {
@@ -563,6 +563,7 @@ final class DPG_MyHome_Importer {
             'imported' => 0,
             'reused' => 0,
             'failed' => array(),
+            'warnings' => array(),
             'gallery_count' => count($attachment_ids),
             'attachment_ids' => $attachment_ids,
             'avif_editor_supported' => function_exists('wp_image_editor_supports')
@@ -668,7 +669,7 @@ final class DPG_MyHome_Importer {
                     wp_update_attachment_metadata($attachment_id, $metadata);
                 }
             } else {
-                $report['failed'][] = array(
+                $report['warnings'][] = array(
                     'url' => $image_url,
                     'reason' => 'original_attached_but_server_cannot_generate_thumbnails_for_' . str_replace('/', '_', $content_type),
                 );
