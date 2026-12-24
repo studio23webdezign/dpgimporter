@@ -229,25 +229,19 @@ final class DPG_MyHome_Catalogue {
 
     private function extract_features($text) {
         $start = stripos($text, 'Features');
-        if (false === $start) {
-            return array();
-        }
+        if (false === $start) return array();
         $section = substr($text, $start + 8);
-        foreach (array('Location', 'Finance', 'Disclaimer', 'Date Listed') as $end_label) {
-            $end = stripos($section, $end_label);
-            if (false !== $end) {
-                $section = substr($section, 0, $end);
-            }
-        }
-        $parts = preg_split('/\\s{2,}|\\s*[•|]\\s*/u', trim($section));
+        $end = stripos($section, 'Location');
+        if (false !== $end) $section = substr($section, 0, $end);
         $items = array();
-        foreach ($parts as $part) {
-            $part = trim($part, " \t\n\r\0\x0B:-");
-            if (strlen($part) > 1 && strlen($part) < 180 && !preg_match('/^(Interior|Exterior|Sizes|Listing Info|Zoning)$/i', $part)) {
-                $items[] = $part;
+        foreach (array('Zoning', 'Interior', 'Exterior', 'Sizes', 'Listing Info') as $label) {
+            $pattern = '/' . preg_quote($label, '/') . '\\s*(.*?)(?=Zoning|Interior|Exterior|Sizes|Listing Info|$)/i';
+            if (preg_match($pattern, $section, $match)) {
+                $value = trim($match[1]);
+                if ('' !== $value) $items[] = $label . ': ' . $value;
             }
         }
-        return array_values(array_unique($items));
+        return $items;
     }
 
     private function extract_location($text, $url) {
